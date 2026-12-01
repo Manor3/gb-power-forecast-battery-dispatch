@@ -1,0 +1,161 @@
+# Spec: probabilistic day-ahead demand forecast
+
+Dec 1, 2026 · @Norman Barth
+
+This spec fixes the probabilistic demand contest before any data is seen: approve the eleven decisions below to pre-register it. The interview answers behind it are on the study card: Say it out loud
+
+## Decisions to approve
+
+Eleven choices fix the contest before any data is seen. Mark each one Approved or Change; once all eleven are approved, this spec is committed to the repo as the pre-registration.
+
+| # | Decision | Recommended | Why | Status |
+| --- | --- | --- | --- | --- |
+| 1 | Test period | Full 2026, scored from 8 January 2027 | Keeps December, v1's worst month in 2025 | Approved |
+| 2 | Quantile grid | 19 levels: 0.05 to 0.95 in steps of 0.05 | Every member shares the grid's error, and it costs a fifth of 99 levels | Approved |
+| 3 | Symbol for levels | u, as in Q(u) | τ is issue time, and calibration then reads P(Y ≤ Q(u)) = u | Approved |
+| 4 | Dressing pool | Errors at the same clock time ±1 hour, last 56 graded days | 280 errors per set, short enough to follow a bias flip | Approved |
+| 5 | Linear contestant | QRA on v1, per 4-hour block | It frees the one thing dressing fixes: the slope | Approved |
+| 6 | Tree contestant | LightGBM quantile loss, v1's features and settings | One change from v1 at a time | Approved |
+| 7 | Conformal contestant | CQR on the LightGBM quantiles, with ACI at γ = 0.005 | Widths that adapt, plus a correction for drift | Approved |
+| 8 | Kill rule | Beat dressed v1 on daily CRPS: DM test, Holm-adjusted 5% across the three contestants | The null is the cheapest probabilistic upgrade of v1 | Approved |
+| 9 | Calibration gate | 50% and 90% coverage within ±2 points overall, ±5 in every month | No accuracy claim without calibration | Approved |
+| 10 | Trial budget | At most 3 named validation attempts per contestant | The number of tries is part of the result | Approved |
+| 11 | Support check | k-NN distance on temperature, irradiance and wind | Flags days unlike anything in training | Approved |
+
+## 1. Target and information set
+
+The forecast is 19 quantiles of INDO for every settlement period of day D, issued at 09:30 UK time on D−1.
+
+- **Target:** INDO, the initial national demand outturn in MW, for all 46, 48 or 50 periods of D.
+- **Issue time τ:** 09:30 UK time on D−1, every day. v1's point-in-time rules apply unchanged (`pit.py`): an input counts only if it was published by τ, so outturn is known up to D−2.
+- **Output:** 19 values per period at u = 0.05, 0.10, …, 0.95, never falling as u rises. Each row is sorted before it is stored, and the share of rows that needed sorting is logged.
+- **Out of scope:** price (its own spec, later) and joint scenarios across periods.
+
+## 2. Periods and protocol
+
+2025 is the validation year and 2026 is the test, scored once from 8 January 2027.
+
+1. **Commit this spec** to the repo before the first validation run. The commit date is the pre-registration timestamp.
+2. **Register** the contest in `contest.py` with this grid and these periods.
+3. **Reproduce v1 first.** `v1_point`'s validation run re-runs v1 on 2025 under the code fingerprint. It must reproduce MAE 1,049 MW to within 1 MW; if it doesn't, find out why before anything else.
+4. **Validate** the other members on 2025. Each attempt runs once under its own name, within the trial budget (section 6). Training history starts on 1 January 2022, as for v1.
+5. **Freeze** the nine members of section 5. No validation attempts after this.
+6. **Test** on 1 January to 31 December 2026: every member in one transaction, once. Rerun `audit_test_period.py` just before and keep its output.
+
+- **Quarantine until the freeze:** no 2026 demand or NESO data, and no 2026 demand-versus-forecast charts.
+
+## 3. Scores
+
+Every member is scored by CRPS on the 19-level grid, averaged over each day's periods.
+
+Notation: y is the outturn, q a forecast quantile, e = y − q (the repo's convention, actual minus forecast), u the level and F the forecast distribution.
+
+**Pinball loss.** Under-forecasting costs u per MW and over-forecasting costs 1 − u. At u = 0.5 it is half the absolute error.
+
+```latex
+L_u(q, y) = \max\big(u\,e,\ (u-1)\,e\big), \qquad e = y - q
+```
+
+**Why it targets the quantile.** The expected loss slopes at F(q) − u, which is zero exactly at the u-quantile. The loss is convex, so that point is the minimum.
+
+```latex
+\frac{\partial}{\partial q}\,\mathbb{E}\big[L_u(q, Y)\big] = F(q) - u = 0 \iff q = F^{-1}(u)
+```
+
+**CRPS, two equivalent forms.** The squared gap between the forecast CDF and the outturn's step, integrated; or twice the pinball loss averaged over all levels. The factor 2 matters: without it every CRPS halves.
+
+```latex
+\mathrm{CRPS}(F, y) = \int_{-\infty}^{\infty} \big(F(x) - \mathbf{1}\{x \ge y\}\big)^2\,dx = 2\int_0^1 L_u\big(F^{-1}(u), y\big)\,du
+```
+
+- **A point forecast** x has CRPS |y − x|, its absolute error, so CRPS and MAE share units and scale.
+
+**On the grid, which is what gets computed.** The levels are evenly spaced, so they take equal weights.
+
+```latex
+\mathrm{CRPS}_{19}(q, y) = \frac{2}{19} \sum_{k=1}^{19} L_{u_k}(q_k, y), \qquad u_k = 0.05\,k
+```
+
+- **Its error leans against spread forecasts:** 4–5% above the continuous CRPS for a spread forecast, and exact for a point forecast.
+- **Proper:** a score is proper when reporting your true belief minimises its expected value, so it can't be gamed. CRPS is strictly proper; pinball is proper for the u-quantile.
+- **Daily loss:** each member's mean CRPS₁₉ over the day's periods. Every test in section 6 runs on these daily losses.
+
+## 4. Calibration and sharpness
+
+A member is calibrated when outturns fall at or below its u-quantile a share u of the time, at every level. Only then is it judged on how narrow it is.
+
+| Check | Definition | Calibrated when |
+| --- | --- | --- |
+| Reliability | Share of outturns at or below q\_u, for each of the 19 levels | The share is close to u |
+| PIT histogram | Rank of y among its 19 quantiles, giving 20 bins | Each bin holds 5% |
+| 50% interval | \[q\_0.25, q\_0.75\] | It covers 50% |
+| 80% interval | \[q\_0.10, q\_0.90\] | It covers 80% |
+| 90% interval | \[q\_0.05, q\_0.95\] | It covers 90% |
+| Sharpness | Mean width of the 50% and 90% intervals, in MW | Narrower is better, once calibrated |
+
+- **Rule:** sharpness subject to calibration. A wide enough interval is always calibrated.
+- **Breakdowns:** every check by half-hour of the day, by month, and by day type (weekday, weekend, bank holiday, Christmas period).
+- **Bands:** a moving-block bootstrap over days, with 7-day blocks and 2,000 resamples. A day's 48 periods share their weather, so days, not periods, are the units.
+- **Naming:** PIT here means the probability integral transform. It lives in `calibration.py`, because `pit.py` already means point-in-time.
+
+## 5. Members
+
+Nine members enter the contest: two point references, four benchmarks rising in difficulty, and three contestants.
+
+| Role | Member | Quantile at level u |
+| --- | --- | --- |
+| Reference | `neso_point` | NESO's latest forecast at τ, the same value at every level |
+| Reference | `v1_point` | v1, the same value at every level |
+| Sanity | `clim` | Empirical u-quantile of INDO at the same period and day type, over the last 56 graded days |
+| Floor | `dressed_naive` | Seasonal naive plus the u-quantile of its errors in the pool |
+| Null | `dressed_v1` | v1 plus the u-quantile of its out-of-sample errors in the pool |
+| Bar | `dressed_neso` | NESO plus the u-quantile of its errors in the pool |
+| Contestant | `qra_v1` | Quantile regression on v1 |
+| Contestant | `qgbm_v1` | LightGBM with quantile loss |
+| Contestant | `cqr_v1` | CQR with ACI, on top of `qgbm_v1` |
+
+**The pool, for all three dressed members.** Errors y minus the point forecast, at the same local clock time ±1 hour (five half-hours), over the last 56 days graded by τ (D−57 to D−2): 280 errors per set. Out-of-sample only. In early 2025, v1's pool draws on its stored 2024 forecasts.
+
+**`qra_v1`.** Linear quantile regression of y on v1's forecast, one fit per level and per 4-hour block b of the day. It is a linear programme, solved with HiGHS through scikit-learn's `QuantileRegressor` with no penalty, on the last 365 days of v1's out-of-sample forecasts graded by τ, refitted monthly. Dressing is the special case β₁ = 1.
+
+```latex
+q_u = \beta_0(u, b) + \beta_1(u, b)\,\hat{y}_{\mathrm{v1}}
+```
+
+**`qgbm_v1`.** One LightGBM model per level, with objective "quantile". It keeps v1's 18 features, v1's target (y minus the naive) and v1's settings: learning rate 0.05, 600 trees, 31 leaves and at least 100 rows per leaf. Refitted monthly on the expanding window from 2022.
+
+**`cqr_v1`.** For each pair (u, 1 − u) with u ≤ 0.45, the conformity score s = max(q\_u − y, y − q₁₋ᵤ) is computed on every period of the last 56 graded days. Both ends move by the ⌈(n + 1)(1 − α\_t)⌉-th smallest of the n scores, and the median stays put. ACI then nudges each pair's miscoverage α\_t towards its target α = 2u as days are graded:
+
+```latex
+\alpha_{t+1} = \alpha_t + \gamma\,(\alpha - \mathrm{err}_t), \qquad \gamma = 0.005
+```
+
+- **err\_t** is the day's share of periods outside the interval, used once the day is graded, two days later. If α\_t falls to 0 or below, the largest score is used.
+- **New dependency:** scikit-learn, pinned in `requirements.txt` and added to the fingerprinted packages.
+
+## 6. Inference and the kill rule
+
+A contestant wins only by beating `dressed_v1` on daily CRPS after a Holm correction while passing the calibration gate; otherwise the null is published.
+
+1. **Primary test:** each contestant against `dressed_v1` on daily loss, with the Diebold–Mariano test in `score.dm_test` (Newey–West variance, 5 lags for a year).
+2. **Multiple testing:** Holm-adjust the three p-values to a 5% family-wise level.
+3. **A win needs all three:** a lower mean daily CRPS, an adjusted p below 0.05, and the calibration gate passed.
+4. **Calibration gate:** coverage of the 50% and 90% intervals within ±2 points of nominal over 2026, and within ±5 points in every month.
+5. **No winner:** publish the null, "modelling the quantiles added nothing beyond dressing v1 with its own past errors".
+
+- **Secondary, reported without correction:** every member against `dressed_neso` (the bar), `dressed_naive` and `clim`, and the point references' CRPS against the 2025 MAE table.
+- **Where it breaks:** months, half-hours and day types outside ±5 points, and the out-of-support periods, each reported separately.
+- **Trial budget:** at most 3 named validation attempts per contestant. The benchmarks get one each, because this spec fixes their settings. The writeup reports the attempts used.
+
+## 7. Support check
+
+Test periods whose weather sits outside the training data are flagged and scored separately.
+
+- **Distance:** the k-nearest-neighbour distance (k = 10) from each test period's forecast temperature, irradiance and wind, standardised on the training window, to the training rows. This uses the `common-support` package.
+- **Out of support:** beyond the 99th percentile of the training rows' own leave-one-out distances.
+- **Report:** CRPS and coverage, in support and out of it.
+- **Three drivers, not 18 features:** in 18 dimensions distances lose contrast, so the check would say little.
+
+## 8. What I knew about 2026 before testing
+
+- **Dated 1/12/2026**
