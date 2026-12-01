@@ -77,12 +77,27 @@ def _imports(path):
             yield node.module.split(".")[0]
 
 
+def package_version(name):
+    """The installed version of the library imported as name: sklearn gives scikit-learn's.
+
+    An import name no installed distribution claims falls back to itself as the distribution
+    name, which is how the fingerprint looked libraries up before; unknown ones still raise
+    importlib.metadata.PackageNotFoundError.
+    """
+    dists = sorted(set(importlib.metadata.packages_distributions().get(name, [name])))
+    if len(dists) > 1:
+        raise ValueError(f"{name} is installed by several distributions ({', '.join(dists)}): "
+                         f"its version is ambiguous, so it can't be locked")
+    return importlib.metadata.version(dists[0])
+
+
 def fingerprint(*roots):
     """What settings can't show: the code a forecaster runs and the libraries it runs on.
 
     code: the git blob ID of each root module and of every repo module it imports, directly
     or not. packages: the installed version of every third-party library those modules
-    import, except UNLOCKED. Pass the forecaster's modules as roots, never a run script:
+    import, except UNLOCKED, keyed by import name (sklearn, not scikit-learn). Pass the
+    forecaster's modules as roots, never a run script:
     the run script holds YEAR, which changes between the validation and the test run.
     """
     modules, third_party, todo = set(), set(), list(roots)
@@ -98,7 +113,7 @@ def fingerprint(*roots):
                 third_party.add(imported)
     return dict(
         code={f"{m}.py": blob_id(REPO / f"{m}.py") for m in sorted(modules)},
-        packages={p: importlib.metadata.version(p) for p in sorted(third_party - UNLOCKED)},
+        packages={p: package_version(p) for p in sorted(third_party - UNLOCKED)},
     )
 
 

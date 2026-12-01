@@ -81,9 +81,9 @@ def code_drift(con):
             file = store.REPO / path
             if not file.exists() or store.blob_id(file) != blob:
                 drift.append((model, path))
-        for package, version in config.get("packages", {}).items():
+        for package, version in config.get("packages", {}).items():   # keyed by import name
             try:
-                now = importlib.metadata.version(package)
+                now = store.package_version(package)   # the fingerprint's own lookup
             except importlib.metadata.PackageNotFoundError:
                 now = None
             if now != version:

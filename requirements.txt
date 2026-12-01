@@ -10,3 +10,6 @@ lightgbm==4.7.0
 holidays==0.107
 tzdata==2026.2
 pytest==9.1.1
+# Probabilistic module: QuantileRegressor, and the scipy solver under it
+scikit-learn==1.9.0
+scipy==1.17.1

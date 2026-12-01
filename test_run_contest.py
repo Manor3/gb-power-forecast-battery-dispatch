@@ -8,6 +8,7 @@ reference on freshly fetched data instead: the cache must give back the same flo
 bit, or LightGBM grows different trees and the gate fails.
 """
 from datetime import date
+import json
 
 import numpy as np
 import pandas as pd
@@ -139,6 +140,31 @@ def test_a_library_upgrade_counts_as_drift(offline):
     con.close()
 
 
+def renamed_numpy(monkeypatch, installed):
+    """numpy as if it were sklearn: imported as numpy, installed as the distribution num-py."""
+    meta = rc.importlib.metadata
+    real_version, real_map = meta.version, meta.packages_distributions
+    def version(dist):
+        if dist == "numpy":
+            raise meta.PackageNotFoundError(dist)
+        return installed if dist == "num-py" else real_version(dist)
+    monkeypatch.setattr(meta, "version", version)
+    monkeypatch.setattr(meta, "packages_distributions", lambda: {**real_map(), "numpy": ["num-py"]})
+
+
+def test_drift_looks_libraries_up_by_import_name_as_the_fingerprint_does(offline):
+    rc.main()
+    stored_numpy = rc.importlib.metadata.version("numpy")
+    con = contest.connect(rs.DB_PATH)
+    with offline.context() as m:   # same version under another distribution name: no drift
+        renamed_numpy(m, stored_numpy)
+        assert rc.code_drift(con) == []
+    with offline.context() as m:   # that distribution upgraded: drift, named by import name
+        renamed_numpy(m, "99.0")
+        assert rc.code_drift(con) == [("v1_point", f"numpy {stored_numpy} -> 99.0")]
+    con.close()
+
+
 def test_members_not_built_yet_are_refused_before_any_work(offline):
     offline.setattr(rc, "MEMBER", "qgbm_v1")
     offline.setattr(backtest, "run_backtest", explode)
@@ -236,12 +262,17 @@ def test_neso_point_is_session2s_neso_and_dressed_v1_centres_on_v1(with_history)
     assert np.isfinite(gaps).all() and gaps.abs().max() < 5_000   # a shift by the errors' median, not a new forecast
 
 
-def test_v1_points_config_is_still_the_one_it_ran_with(with_history):
+def test_every_members_config_is_still_the_one_it_ran_with(with_history):
+    with_history.setattr(rc, "MEMBER", LADDER)
+    rc.main()
     con = contest.connect(rs.DB_PATH)
-    stored = con.execute("SELECT config FROM contest_runs WHERE contest = ? AND model = 'v1_point'",
-                         (rc.CONTEST,)).fetchone()[0]
+    stored = dict(con.execute("SELECT model, config FROM contest_runs WHERE contest = ? AND stage = 'validation'",
+                              (rc.CONTEST,)).fetchall())
     con.close()
-    assert store.config_diff(stored, rc.member_config("v1_point")) == []
+    assert sorted(stored) == sorted(["v1_point", *LADDER])
+    assert {m: store.config_diff(c, rc.member_config(m)) for m, c in stored.items()} == {m: [] for m in stored}
+    assert all(set(json.loads(c)["packages"]) == {"holidays", "lightgbm", "numpy", "pandas"}   # import names
+               for c in stored.values())
 
 
 def test_ladder_members_lock_ladder_py_and_their_rules():

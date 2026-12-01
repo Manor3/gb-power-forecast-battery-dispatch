@@ -1,4 +1,5 @@
 """The database enforces the protocol: append-only, one name per attempt, 2025 once."""
+import importlib.metadata
 import shutil
 import sqlite3
 import subprocess
@@ -121,3 +122,38 @@ def test_fingerprint_follows_imports(tmp_path, monkeypatch):
     before = fp["code"]["helper.py"]
     (tmp_path / "helper.py").write_text("import json\nimport requests\nfrom pandas import Timestamp\nX = 1\n")
     assert store.fingerprint("root")["code"]["helper.py"] != before  # an edit in an imported module shows
+
+
+def fake_installed(monkeypatch, mapping, versions):
+    """Installed distributions as given: mapping is import name -> distributions, versions is distribution -> version."""
+    def version(dist):
+        if dist not in versions:
+            raise importlib.metadata.PackageNotFoundError(dist)
+        return versions[dist]
+    monkeypatch.setattr(importlib.metadata, "packages_distributions", lambda: mapping)
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+
+def test_fingerprint_keys_libraries_by_import_name_and_versions_them_by_distribution(tmp_path, monkeypatch):
+    (tmp_path / "root.py").write_text("import sklearn\nimport numpy\nimport oddlib\n")
+    monkeypatch.setattr(store, "REPO", tmp_path)
+    fake_installed(monkeypatch, {"sklearn": ["scikit-learn"], "numpy": ["numpy", "numpy"]},   # RECORD can list a dist twice
+                   {"scikit-learn": "1.9.0", "numpy": "2.4.6", "oddlib": "0.1"})          # oddlib: unmapped, found by its own name
+    assert store.fingerprint("root")["packages"] == {"numpy": "2.4.6", "oddlib": "0.1", "sklearn": "1.9.0"}
+
+
+def test_a_library_that_isnt_installed_still_raises(monkeypatch):
+    fake_installed(monkeypatch, {}, {})
+    with pytest.raises(importlib.metadata.PackageNotFoundError):
+        store.package_version("nothere")
+
+
+def test_an_import_name_two_distributions_claim_is_refused(monkeypatch):
+    fake_installed(monkeypatch, {"shared": ["dist-a", "dist-b"]}, {"dist-a": "1.0", "dist-b": "2.0"})
+    with pytest.raises(ValueError, match="several distributions"):
+        store.package_version("shared")
+
+
+def test_sklearns_version_is_scikit_learns():
+    pytest.importorskip("sklearn")   # pinned in requirements.txt, so CI always runs this
+    assert store.package_version("sklearn") == importlib.metadata.version("scikit-learn")

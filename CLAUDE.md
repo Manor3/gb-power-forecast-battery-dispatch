@@ -37,8 +37,10 @@ what has already bitten us.
 
 ## Environment
 
-- Windows, Anaconda Python 3.13. `python` isn't on PATH: use the Anaconda interpreter's full
-  path. In Spyder, tests run with `!{sys.executable} -m pytest -q` from the repo root.
+- Windows, Python 3.13.5 from python.org (not Anaconda), which Spyder uses as its custom
+  interpreter: `C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe`. `python` on
+  PATH is the Microsoft Store stub, so use that full path. In Spyder, tests run with
+  `!{sys.executable} -m pytest -q` from the repo root.
 - Run scripts from the repo root: `data/` (cache and `session2.db`, gitignored) is relative.
 - The full suite must pass before every commit (270 tests at handover). CI runs on Ubuntu *and*
   Windows, so never assert platform-dependent behaviour.
