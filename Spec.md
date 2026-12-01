@@ -158,4 +158,4 @@ Test periods whose weather sits outside the training data are flagged and scored
 
 ## 8. What I knew about 2026 before testing
 
-- **Dated 1/12/2026**
+- **Dated 1/12/2026**: I haven't looked at 2026 demand figures, NESO's 2026 forecasts or their errors. audit_test_period.py: CLEAN.
