@@ -25,6 +25,10 @@ import weather
 from test_run_session2 import fake_indo, fake_ndf, fake_sites
 
 
+DAYS = {2023: list(pd.date_range("2023-11-01", "2023-12-31").date),   # Session 2's history run
+        2024: list(pd.date_range("2024-01-01", "2024-01-14").date)}   # the contest's validation days
+
+
 def explode(*args, **kwargs):
     raise AssertionError("did work it should have refused before")
 
@@ -37,7 +41,7 @@ def session2_world(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "TRAIN_START", date(2023, 9, 15))
     monkeypatch.setattr(rs, "HISTORY_START", date(2023, 8, 15))
     monkeypatch.setattr(rs, "YEAR", 2024)
-    monkeypatch.setattr(rs, "year_days", lambda year: list(pd.date_range("2024-01-01", "2024-01-14").date))
+    monkeypatch.setattr(rs, "year_days", lambda year: DAYS[year])
     monkeypatch.setattr(elexon, "fetch_indo", fake_indo)
     monkeypatch.setattr(weather, "fetch_sites", fake_sites)
     monkeypatch.setattr(elexon, "fetch_ndf_vintages", fake_ndf)
@@ -46,6 +50,7 @@ def session2_world(tmp_path, monkeypatch):
     monkeypatch.setattr(rc, "VALIDATION_YEAR", 2024)
     monkeypatch.setattr(rc, "TEST_START", date(2025, 1, 1))
     monkeypatch.setattr(rc, "TEST_END", date(2025, 12, 31))
+    monkeypatch.setattr(rc, "MEMBER", "v1_point")
 
 
 def warm_cache():
@@ -172,3 +177,74 @@ def test_a_reference_built_from_fetched_data_reproduces_from_the_cache(tmp_path,
     rs.main()
     rc.main()
     assert "gap +0.00 MW" in capsys.readouterr().out.replace("gap -0.00", "gap +0.00")
+
+
+@pytest.fixture
+def with_history(tmp_path, monkeypatch):
+    """Session 2 run on November-December 2023 as well, so the pools have history before 2024.
+
+    The synthetic weather-forecast archive normally starts on 3 January 2024; here it starts
+    early, so v1 has forecasts in the pool's days too.
+    """
+    import test_run_session2
+    session2_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(test_run_session2, "FORECAST_ARCHIVE_START", pd.Timestamp("2023-08-01", tz="UTC"))
+    monkeypatch.setattr(rs, "YEAR", 2023)
+    with monkeypatch.context() as m:   # only the stored forecasts are needed: 2023 precedes Session 2's MASE scale
+        m.setattr(rs, "score_year", lambda *args: None)
+        rs.main()
+    monkeypatch.setattr(rs, "YEAR", 2024)
+    rs.main()
+    rc.main()                               # v1_point first, as in real use
+    return monkeypatch
+
+
+LADDER = ["neso_point", "clim", "dressed_naive", "dressed_v1", "dressed_neso"]
+
+
+def test_the_ladder_runs_after_v1_point_and_every_member_is_stored(with_history, capsys):
+    with_history.setattr(rc, "MEMBER", LADDER)
+    rc.main()
+    out = capsys.readouterr().out
+    assert "Validation attempts used:" in out and all(f"{m} 1/1" in out for m in LADDER)
+    assert "coverage 50%" in out                       # the spread members report calibration
+    rec, quantiles = record()
+    assert sorted(rec["runs"]["model"]) == sorted(["v1_point", *LADDER])
+    levels = rec["levels"]
+    by_member = {m: quantiles[quantiles["model"] == m] for m in LADDER}
+    assert all(len(f) == 14 * 48 for f in by_member.values())   # every period of the two weeks
+    assert all((f[levels].diff(axis=1).iloc[:, 1:] >= 0).all().all() for f in by_member.values())
+    assert (by_member["neso_point"][levels].nunique(axis=1) == 1).all()
+    assert (by_member["dressed_v1"][levels].nunique(axis=1) == len(levels)).all()   # a real spread
+
+
+def test_neso_point_is_session2s_neso_and_dressed_v1_centres_on_v1(with_history):
+    with_history.setattr(rc, "MEMBER", LADDER)
+    rc.main()
+    con = contest.connect(rs.DB_PATH)
+    q = contest.read_quantiles(con, rc.CONTEST)
+    neso = store.read_scored(con, ["neso", "gbm_v1"], date(2024, 1, 1), date(2024, 1, 14))
+    con.close()
+    keys = ["settlement_date", "settlement_period"]
+
+    def median_of(member):
+        return q[q["model"] == member][keys + [0.5]].rename(columns={0.5: member})
+
+    assert np.allclose(median_of("neso_point").merge(neso, on=keys).eval("neso_point - neso"), 0)
+    both = median_of("dressed_v1").merge(median_of("v1_point"), on=keys)
+    gaps = both["dressed_v1"] - both["v1_point"]
+    assert np.isfinite(gaps).all() and gaps.abs().max() < 5_000   # a shift by the errors' median, not a new forecast
+
+
+def test_v1_points_config_is_still_the_one_it_ran_with(with_history):
+    con = contest.connect(rs.DB_PATH)
+    stored = con.execute("SELECT config FROM contest_runs WHERE contest = ? AND model = 'v1_point'",
+                         (rc.CONTEST,)).fetchone()[0]
+    con.close()
+    assert store.config_diff(stored, rc.member_config("v1_point")) == []
+
+
+def test_ladder_members_lock_ladder_py_and_their_rules():
+    config = rc.member_config("dressed_v1")
+    assert "ladder.py" in config["code"] and config["ladder"]["window_days"] == 56
+    assert "v1" in config and "v1" not in rc.member_config("dressed_naive")

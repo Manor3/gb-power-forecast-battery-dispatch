@@ -9,10 +9,12 @@ The protocol, as this script runs it (Spec.md, section 2):
 Every run first checks that no stored member's code or libraries have changed since its
 validation run: a member whose code moved would be refused at the test, months later.
 
-How to run: set MEMBER, run the file. Nothing is overwritten: a member that already ran is
-refused before any work, so a new attempt needs a new name in its family (qgbm_v1b, ...).
+How to run: set MEMBER (one name, or a list run in order), run the file. Nothing is overwritten:
+a member that already ran is refused before any work, so a new attempt needs a new name in its
+family (qgbm_v1b, ...).
 """
 from datetime import date
+from functools import cached_property
 import importlib.metadata
 import json
 
@@ -22,7 +24,10 @@ import backtest
 import calibration
 import contest
 import evaluate
+import gbtime
+import ladder
 import loaders
+import pit
 import run_session2 as s2
 import score
 import store
@@ -32,7 +37,7 @@ TARGET = "indo_mw"
 LEVELS = [round(0.05 * k, 4) for k in range(1, 20)]   # Spec.md decision 2: 0.05 to 0.95
 VALIDATION_YEAR = 2025
 TEST_START, TEST_END = date(2026, 1, 1), date(2026, 12, 31)
-MEMBER = "v1_point"                                    # the member to run now
+MEMBER = ["neso_point", "clim", "dressed_naive", "dressed_v1", "dressed_neso"]   # run now, in order
 
 # Attempts allowed per family on validation (Spec.md decision 10): benchmarks once, contestants 3 times.
 BUDGET = {"v1_point": 1, "neso_point": 1, "clim": 1, "dressed_naive": 1, "dressed_v1": 1, "dressed_neso": 1,
@@ -40,8 +45,11 @@ BUDGET = {"v1_point": 1, "neso_point": 1, "clim": 1, "dressed_naive": 1, "dresse
 
 # The modules whose code every member's config locks, with everything they import.
 ROOTS = ("backtest", "elexon", "weather", "loaders")
+LADDER_ROOTS = ROOTS + ("ladder",)
 REFERENCE = "gbm_v1"         # Session 2's v1, stored on the validation year
 REPRODUCE_TOL_MW = 1.0
+HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and neso forecasts; "
+                "within it: this contest's v1_point, and NESO's last vintage at τ")   # clarification 6
 
 
 # --- the protocol around every run ---
@@ -100,9 +108,19 @@ def check_budget(con, member):
 
 
 def member_config(member):
-    """v1's settings (Session 2's config, minus its fingerprint) plus this member's name and the contest's lock."""
-    base = {k: v for k, v in s2.config_for("v1").items() if k not in ("code", "packages")}
-    return {**base, "member": member, "contest": CONTEST, **store.fingerprint(*ROOTS)}
+    """What defines a member: its rules, its name, and the lock on its code and libraries.
+
+    v1_point's shape was fixed by its validation run on 1 December 2026: never change it.
+    """
+    v1 = {k: v for k, v in s2.config_for("v1").items() if k not in ("code", "packages")}
+    fam = family(member)
+    if fam == "v1_point":
+        return {**v1, "member": member, "contest": CONTEST, **store.fingerprint(*ROOTS)}
+    config = {"member": member, "contest": CONTEST, "family": fam, "ladder": ladder.SETTINGS,
+              "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE}
+    if fam == "dressed_v1":
+        config["v1"] = v1
+    return {**config, **store.fingerprint(*LADDER_ROOTS)}
 
 
 def as_quantiles(point, name):
@@ -114,22 +132,83 @@ def as_quantiles(point, name):
 
 # --- the members ---
 
-def v1_point(con, days, log):
+class Inputs:
+    """One run's data, read from the cache on first use and shared by every member it runs."""
+
+    def __init__(self, days, log):
+        self.days, self.log = days, log
+
+    @cached_property
+    def outturn(self):
+        print("loading data from the cache...")
+        return loaders.load_indo(s2.HISTORY_START, self.days[-1], self.log, s2.DATA)
+
+    @cached_property
+    def panel(self):
+        return backtest.build_panel(self.outturn, s2.HISTORY_START, self.days[-1])
+
+    @cached_property
+    def ndf(self):
+        return loaders.load_ndf(self.days[0], self.days[-1], self.log, s2.DATA)
+
+
+def v1_point(con, inp):
     """v1, re-run on the validation year under the fingerprint, stored as a point forecast."""
-    print("loading data from the cache...")
-    outturn = loaders.load_indo(s2.HISTORY_START, days[-1], log, s2.DATA)
+    days, log = inp.days, inp.log
     wx_act = loaders.load_weather("reanalysis", s2.HISTORY_START, days[-1], log, s2.DATA)
     wx_fc = loaders.load_weather("forecast", days[0], days[-1], log, s2.DATA)
-    ndf = loaders.load_ndf(days[0], days[-1], log, s2.DATA)
     print(f"backtesting v1 on {VALIDATION_YEAR}: daily issue at τ, monthly refit...")
-    forecasts, _, bt_log = backtest.run_backtest(outturn, wx_act, wx_fc, ndf, days, s2.TRAIN_START, "v1",
+    forecasts, _, bt_log = backtest.run_backtest(inp.outturn, wx_act, wx_fc, inp.ndf, days, s2.TRAIN_START, "v1",
                                                  diagnostic=False)
     log += bt_log
-    store.upsert_outturn(con, outturn)
+    store.upsert_outturn(con, inp.outturn)
     return as_quantiles(forecasts[forecasts["model"] == "gbm_v1"], "v1_point")
 
 
-MEMBERS = {"v1_point": v1_point}   # the next builds add the benchmarks and contestants
+def _stored(con, model, start, end):
+    """Session 2's stored point forecasts for one model, start..end inclusive."""
+    rows = pd.read_sql_query("SELECT settlement_date, settlement_period, forecast_mw FROM forecasts "
+                             "WHERE model = ? AND settlement_date BETWEEN ? AND ?", con,
+                             params=[model, start.date().isoformat(), end.date().isoformat()])
+    return rows.assign(settlement_date=pd.to_datetime(rows["settlement_date"]))
+
+
+def points(con, inp, kind):
+    """Out-of-sample point forecasts from the first pool day to the last target day (clarification 6)."""
+    first, last = pd.Timestamp(inp.days[0]), pd.Timestamp(inp.days[-1])
+    oldest, before = ladder.window(first)[0], first - pd.Timedelta(days=1)
+    cols = ["settlement_date", "settlement_period", "forecast_mw"]
+    if kind == "naive":
+        p = inp.panel.rename(columns={"naive": "forecast_mw"})[cols]
+        return p[p["settlement_date"].between(oldest, last)].reset_index(drop=True)
+    if kind == "v1":
+        q = contest.read_quantiles(con, CONTEST, models=["v1_point"], start=first, end=last)
+        within = q[["settlement_date", "settlement_period"]].assign(forecast_mw=q[_levels()[0]].to_numpy())
+        return pd.concat([_stored(con, REFERENCE, oldest, before), within], ignore_index=True)
+    if kind == "neso":
+        picked = pit.pick_vintage(inp.ndf, gbtime.issue_times(inp.days)).rename(columns={"demand_mw": "forecast_mw"})
+        return pd.concat([_stored(con, "neso", oldest, before), picked[cols]], ignore_index=True)
+    raise ValueError(f"no point forecast called {kind!r}")
+
+
+def _levels():
+    return contest.canonical_levels(LEVELS)
+
+
+def _dressed(kind):
+    def build(con, inp):
+        return ladder.dress(f"dressed_{kind}", points(con, inp, kind), inp.panel, inp.days, _levels(), inp.log)
+    return build
+
+
+MEMBERS = {
+    "v1_point": v1_point,
+    "neso_point": lambda con, inp: ladder.neso_point("neso_point", inp.ndf, inp.days, _levels(), inp.log),
+    "clim": lambda con, inp: ladder.climatology("clim", inp.panel, inp.days, _levels(), inp.log),
+    "dressed_naive": _dressed("naive"),
+    "dressed_v1": _dressed("v1"),
+    "dressed_neso": _dressed("neso"),
+}   # the next build adds the three contestants
 
 
 def reproduction_check(con, quantiles, days):
@@ -159,16 +238,24 @@ def reproduction_check(con, quantiles, days):
 def report(con, member):
     frame = contest.read_quantiles(con, CONTEST, models=[member])
     graded = frame.dropna(subset=["actual"])
-    s = calibration.summary(graded, contest.canonical_levels(LEVELS))
-    print(f"\n{member} on {VALIDATION_YEAR}: CRPS {s['crps_mw']:,.1f} MW over {s['days']} days "
-          f"({s['periods']:,} periods; {len(frame) - len(graded)} without an outturn)")
+    s = calibration.summary(graded, _levels())
+    line = (f"\n{member} on {VALIDATION_YEAR}: CRPS {s['crps_mw']:,.1f} MW over {s['days']} days "
+            f"({s['periods']:,} periods; {len(frame) - len(graded)} without an outturn)")
+    if s["width_90%_mw"] > 0:   # a spread forecast: how honest and how narrow
+        line += (f"\n  coverage 50% {s['coverage_50%']:.1%}, 80% {s['coverage_80%']:.1%}, 90% {s['coverage_90%']:.1%}"
+                 f" | 90% interval {s['width_90%_mw']:,.0f} MW wide")
+    print(line)
+
+
+def attempts_used(con):
     runs = contest.record(con, CONTEST)["runs"]
     used = runs[runs["stage"] == "validation"]["model"].map(family).value_counts()
-    print("Validation attempts used: " + ", ".join(f"{f} {n}/{BUDGET[f]}" for f, n in used.items()))
+    print("\nValidation attempts used: " + ", ".join(f"{f} {n}/{BUDGET[f]}" for f, n in used.items()))
 
 
 def main():
     log = []
+    members = [MEMBER] if isinstance(MEMBER, str) else list(MEMBER)
     s2.DATA.mkdir(parents=True, exist_ok=True)
     con = contest.connect(s2.DB_PATH)
     try:
@@ -178,20 +265,26 @@ def main():
             shown = "; ".join(f"{m}: {what}" for m, what in drift)
             raise ValueError(f"changed since these members' validation runs: {shown}. Each would be refused at "
                              f"the test. Revert the change before going on.")
-        if family(MEMBER) not in MEMBERS:
-            raise ValueError(f"{MEMBER} isn't built yet: this script can run {', '.join(MEMBERS)}")
-        check_budget(con, MEMBER)
-        config = member_config(MEMBER)
-        contest.check_validation(con, CONTEST, MEMBER, config)   # before any work
-        days = s2.year_days(VALIDATION_YEAR)
-        quantiles = MEMBERS[family(MEMBER)](con, days, log)
-        if family(MEMBER) == "v1_point":
-            reproduction_check(con, quantiles, days)
-        contest.save_validation(con, CONTEST, MEMBER, config, quantiles)
-        report(con, MEMBER)
+        if len(set(members)) != len(members):
+            raise ValueError(f"MEMBER lists a name twice: {members}")
+        configs = {}
+        for m in members:   # every check before any work
+            if family(m) not in MEMBERS:
+                raise ValueError(f"{m} isn't built yet: this script can run {', '.join(MEMBERS)}")
+            check_budget(con, m)
+            configs[m] = member_config(m)
+            contest.check_validation(con, CONTEST, m, configs[m])
+        inp = Inputs(s2.year_days(VALIDATION_YEAR), log)
+        for m in members:
+            quantiles = MEMBERS[family(m)](con, inp)
+            if family(m) == "v1_point":
+                reproduction_check(con, quantiles, inp.days)
+            contest.save_validation(con, CONTEST, m, configs[m], quantiles)
+            report(con, m)
+        attempts_used(con)
     finally:
         con.close()
-        path = s2.DATA / f"log_contest_{MEMBER}.csv"
+        path = s2.DATA / f"log_contest_{'+'.join(members)}.csv"
         pd.DataFrame(log, columns=s2.LOG_COLUMNS).to_csv(path, index=False)
         print(f"\n{len(log)} log entries in {path}")
 

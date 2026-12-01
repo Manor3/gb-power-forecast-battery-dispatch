@@ -159,3 +159,16 @@ Test periods whose weather sits outside the training data are flagged and scored
 ## 8. What I knew about 2026 before testing
 
 - **Dated 1/12/2026**: I haven't looked at 2026 demand figures, NESO's 2026 forecasts or their errors. audit_test_period.py: CLEAN.
+
+## 9. Clarifications
+
+Approved 1 December 2026, before the members they affect ran.
+
+| # | Point | Rule |
+| --- | --- | --- |
+| 1 | "Same period" | The same local half-hour (clock time), as the naive matches it |
+| 2 | Day types for `clim` | Bank holidays and the Christmas period count as weekends |
+| 3 | Empirical quantile | numpy's default linear interpolation (Hyndman–Fan type 7), for `clim` and every pool |
+| 4 | Smallest set | No forecast for a period whose pool holds fewer than 100 errors (10 values for `clim`); each gap is logged |
+| 5 | ±1 hour at midnight | The window wraps round: 23:30's pool includes 00:00 and 00:30 |
+| 6 | History before 2025 | Early-2025 pools draw on Session 2's stored 2024 forecasts, for NESO as well as v1 |
