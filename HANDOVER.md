@@ -21,11 +21,13 @@ this file is the state of play. The standing rules are in `CLAUDE.md`.
 | Reference | `v1_point` | 1,049.3 | — | — |
 | Floor | `dressed_naive` | 1,663.9 | 48.9 / 77.2 / 86.6% | 8,586 |
 | Sanity | `clim` | 1,819.5 | 35.4 / 62.2 / 73.4% | 6,581 |
+| Contestant | `qra_v1` (2 Dec) | 788.6 | 48.2 / 78.7 / 89.2% | 4,279 |
 
 - **`v1_point` reproduced Session 2's v1 exactly:** MAE 1,049.0 MW both ways, largest
   single-period difference 0.00 MW over 17,520 periods.
-- **Tests:** 270 pass on Linux. Norman's Windows run of this suite wasn't reported (251 passed
-  there before the ladder), so run it first.
+- **Tests:** 291 pass on Windows (2 December 2026, after `qra_v1`).
+- **Steps 1 to 3 done (1 to 2 December 2026):** the fingerprint fix and pins (`7018eb5`),
+  clarifications 7 to 9 (`5f8ab33`) and 10 (`32e777b`), `qra_v1` (`cffa416`, run once).
 
 ## 2. Remaining work, in order
 
@@ -43,7 +45,11 @@ this file is the state of play. The standing rules are in `CLAUDE.md`.
 
 Later, only if wanted: the Session 4 daily live runner, and price as its own spec.
 
-## 3. Clarifications still needed before the affected runs
+## 3. Clarifications (done: superseded by `Spec.md` section 9)
+
+The table below was the handover's first draft. The approved rules differ: read `Spec.md`
+section 9, not this. In particular, ACI starts at nominal on 1 January 2025 and the test
+carries 2025's final α into 2026 (clarification 7).
 
 | # | Open point | Suggested rule |
 |---|---|---|
@@ -122,6 +128,15 @@ config locks its new module too; `member_config` needs a branch per family.
   by 95 MW of CRPS with 57% coverage on its 90% interval. Only the gate stopped it winning.
 - **Insight for the writeup:** both dressed members landed within 1 MW of what a calibrated
   Gaussian predicts on the 19-level grid: 0.741 × MAE, which is 778 and 520 MW.
+- **For the writeup, `qra_v1`: 1 of 3 attempts used, and why.** It lost to the null by 10.2 MW
+  (DM p 0.28 on validation) and failed the gate in 6 months at 50%. Fitted slopes were 0.93 to
+  1.03, so freeing the slope bought nothing. The 365-day window refitted monthly gives one
+  season-average spread: 96-97% coverage at 90% in May and September, 75-80% in December
+  and January. The obvious fix (a shorter window, or a daily refit) would change what
+  `Spec.md` section 5 fixes, so no further attempt was run: approved 2 December 2026.
+- **Further attempts (clarification 12):** for all three contestants, an attempt b or c only
+  fixes a named bug in a stored attempt, shown by a test that fails on the old code, with no
+  change to any decision. The writeup lists every attempt and its reason.
 - **Insight for the writeup:** dressing is right in the centre but leaks at the tails (87–88.5%
   at 90%). The null itself would fail the gate, so a contestant's realistic route to a win is
   the tails.
