@@ -28,6 +28,7 @@ import gbtime
 import ladder
 import loaders
 import pit
+import qra
 import run_session2 as s2
 import score
 import store
@@ -46,6 +47,10 @@ BUDGET = {"v1_point": 1, "neso_point": 1, "clim": 1, "dressed_naive": 1, "dresse
 # The modules whose code every member's config locks, with everything they import.
 ROOTS = ("backtest", "elexon", "weather", "loaders")
 LADDER_ROOTS = ROOTS + ("ladder",)
+QRA_ROOTS = ROOTS + ("qra",)
+# Each contestant attempt's settings, by name: a new attempt adds an entry here, so the code its
+# earlier attempts locked never changes. A key's value never changes once that attempt has run.
+ATTEMPTS = {"qra_v1": qra.SETTINGS}
 REFERENCE = "gbm_v1"         # Session 2's v1, stored on the validation year
 REPRODUCE_TOL_MW = 1.0
 HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and neso forecasts; "
@@ -116,6 +121,11 @@ def member_config(member):
     fam = family(member)
     if fam == "v1_point":
         return {**v1, "member": member, "contest": CONTEST, **store.fingerprint(*ROOTS)}
+    if fam == "qra_v1":
+        if member not in ATTEMPTS:
+            raise ValueError(f"{member} has no settings in ATTEMPTS: add them there before its run")
+        return {"member": member, "contest": CONTEST, "family": fam, "qra": ATTEMPTS[member], "v1": v1,
+                "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE, **store.fingerprint(*QRA_ROOTS)}
     config = {"member": member, "contest": CONTEST, "family": fam, "ladder": ladder.SETTINGS,
               "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE}
     if fam == "dressed_v1":
@@ -152,7 +162,7 @@ class Inputs:
         return loaders.load_ndf(self.days[0], self.days[-1], self.log, s2.DATA)
 
 
-def v1_point(con, inp):
+def v1_point(con, inp, name):
     """v1, re-run on the validation year under the fingerprint, stored as a point forecast."""
     days, log = inp.days, inp.log
     wx_act = loaders.load_weather("reanalysis", s2.HISTORY_START, days[-1], log, s2.DATA)
@@ -162,7 +172,7 @@ def v1_point(con, inp):
                                                  diagnostic=False)
     log += bt_log
     store.upsert_outturn(con, inp.outturn)
-    return as_quantiles(forecasts[forecasts["model"] == "gbm_v1"], "v1_point")
+    return as_quantiles(forecasts[forecasts["model"] == "gbm_v1"], name)
 
 
 def _stored(con, model, start, end):
@@ -173,10 +183,12 @@ def _stored(con, model, start, end):
     return rows.assign(settlement_date=pd.to_datetime(rows["settlement_date"]))
 
 
-def points(con, inp, kind):
-    """Out-of-sample point forecasts from the first pool day to the last target day (clarification 6)."""
+def points(con, inp, kind, oldest=None):
+    """Out-of-sample point forecasts from oldest (default: the first pool day) to the last target day
+    (clarifications 6 and 8)."""
     first, last = pd.Timestamp(inp.days[0]), pd.Timestamp(inp.days[-1])
-    oldest, before = ladder.window(first)[0], first - pd.Timedelta(days=1)
+    oldest = ladder.window(first)[0] if oldest is None else pd.Timestamp(oldest)
+    before = first - pd.Timedelta(days=1)
     cols = ["settlement_date", "settlement_period", "forecast_mw"]
     if kind == "naive":
         p = inp.panel.rename(columns={"naive": "forecast_mw"})[cols]
@@ -196,19 +208,27 @@ def _levels():
 
 
 def _dressed(kind):
-    def build(con, inp):
-        return ladder.dress(f"dressed_{kind}", points(con, inp, kind), inp.panel, inp.days, _levels(), inp.log)
+    def build(con, inp, name):
+        return ladder.dress(name, points(con, inp, kind), inp.panel, inp.days, _levels(), inp.log)
     return build
+
+
+def qra_v1(con, inp, name):
+    """v1's out-of-sample forecasts back to the first month's 365-day window, then the regression."""
+    settings = ATTEMPTS[name]
+    oldest = qra.window(inp.days[0], settings)[0]
+    return qra.forecast(name, points(con, inp, "v1", oldest), inp.panel, inp.days, _levels(), inp.log, settings)
 
 
 MEMBERS = {
     "v1_point": v1_point,
-    "neso_point": lambda con, inp: ladder.neso_point("neso_point", inp.ndf, inp.days, _levels(), inp.log),
-    "clim": lambda con, inp: ladder.climatology("clim", inp.panel, inp.days, _levels(), inp.log),
+    "neso_point": lambda con, inp, name: ladder.neso_point(name, inp.ndf, inp.days, _levels(), inp.log),
+    "clim": lambda con, inp, name: ladder.climatology(name, inp.panel, inp.days, _levels(), inp.log),
     "dressed_naive": _dressed("naive"),
     "dressed_v1": _dressed("v1"),
     "dressed_neso": _dressed("neso"),
-}   # the next build adds the three contestants
+    "qra_v1": qra_v1,
+}   # builders by family, each called with the attempt's name; qgbm_v1 and cqr_v1 come next
 
 
 def reproduction_check(con, quantiles, days):
@@ -276,7 +296,7 @@ def main():
             contest.check_validation(con, CONTEST, m, configs[m])
         inp = Inputs(s2.year_days(VALIDATION_YEAR), log)
         for m in members:
-            quantiles = MEMBERS[family(m)](con, inp)
+            quantiles = MEMBERS[family(m)](con, inp, m)
             if family(m) == "v1_point":
                 reproduction_check(con, quantiles, inp.days)
             contest.save_validation(con, CONTEST, m, configs[m], quantiles)

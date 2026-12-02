@@ -19,6 +19,7 @@ import contest
 import elexon
 import gbm
 import loaders
+import qra
 import run_contest as rc
 import run_session2 as rs
 import store
@@ -279,3 +280,41 @@ def test_ladder_members_lock_ladder_py_and_their_rules():
     config = rc.member_config("dressed_v1")
     assert "ladder.py" in config["code"] and config["ladder"]["window_days"] == 56
     assert "v1" in config and "v1" not in rc.member_config("dressed_naive")
+
+
+def test_qra_v1_runs_on_v1s_stored_history_and_locks_its_code(with_history, capsys):
+    with_history.setattr(rc, "MEMBER", ["qra_v1"])
+    seen, real = {}, qra.forecast
+    def spy(name, points, *args, **kwargs):
+        seen["oldest"] = points["settlement_date"].min()
+        return real(name, points, *args, **kwargs)
+    with_history.setattr(qra, "forecast", spy)
+    rc.main()
+    assert "had crossed quantiles" in capsys.readouterr().out
+    assert seen["oldest"] == pd.Timestamp("2023-11-01")   # all of the stored v1 history, not just the ladder's 56 days
+    rec, quantiles = record()
+    q = quantiles[quantiles["model"] == "qra_v1"]
+    assert len(q) == 14 * 48                                    # every period of the two weeks
+    keys = ["settlement_date", "settlement_period"]
+    median = {m: quantiles[quantiles["model"] == m][keys + [0.5]].rename(columns={0.5: m}) for m in ("qra_v1", "v1_point")}
+    both = median["qra_v1"].merge(median["v1_point"], on=keys)   # renamed first: merge suffixes turn 0.5 into "0.5_x"
+    assert (both["qra_v1"] - both["v1_point"]).abs().median() < 2_000   # a line through v1, not a new forecast
+    con = contest.connect(rs.DB_PATH)
+    stored = dict(con.execute("SELECT model, config FROM contest_runs WHERE contest = ?", (rc.CONTEST,)).fetchall())
+    assert rc.code_drift(con) == []
+    con.close()
+    config = json.loads(stored["qra_v1"])
+    assert {"qra.py", "rearrange.py", "backtest.py"} <= set(config["code"]) and "ladder.py" not in config["code"]
+    assert {"sklearn", "scipy"} <= set(config["packages"])      # the solver's library too
+    assert config["qra"] == qra.SETTINGS and config["v1"]["version"] == "v1"
+    assert store.config_diff(stored["v1_point"], rc.member_config("v1_point")) == []
+
+
+def test_a_new_qra_attempt_brings_its_own_settings(monkeypatch):
+    with pytest.raises(ValueError, match="no settings in ATTEMPTS"):
+        rc.member_config("qra_v1b")
+    first = rc.member_config("qra_v1")
+    monkeypatch.setitem(rc.ATTEMPTS, "qra_v1b", {**qra.SETTINGS, "window_days": 730})
+    second = rc.member_config("qra_v1b")
+    assert second["qra"]["window_days"] == 730 and second["code"] == first["code"]
+    assert rc.member_config("qra_v1") == first                   # an attempt never moves an earlier one's config

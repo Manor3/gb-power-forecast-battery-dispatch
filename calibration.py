@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 import gbtime
+from rearrange import rearrange   # noqa: F401  kept here too: calibration.rearrange is its old name
 import score
 
 TOL = 1e-9
@@ -75,18 +76,6 @@ def crps_grid(q, y, levels):
     """
     _levels(levels, grid=True)
     return 2 * pinball(q, y, levels).mean(axis=1)
-
-
-def rearrange(q):
-    """Sort each row into a valid quantile function. Returns (sorted q, share of rows that had crossed).
-
-    Sorting a crossed pair lowers the summed pinball loss for every outturn, so it never hurts a score.
-    """
-    q = np.asarray(q, dtype=float)
-    if q.ndim != 2 or q.size == 0 or not np.isfinite(q).all():
-        raise ValueError("q must be a non-empty 2-D array of finite values")
-    crossed = (np.diff(q, axis=1) < 0).any(axis=1)
-    return np.sort(q, axis=1), float(crossed.mean())
 
 
 # --- calibration and sharpness (section 4) ---
