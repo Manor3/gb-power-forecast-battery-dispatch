@@ -186,3 +186,10 @@ Clarification 10, approved 2 December 2026, before the member it affects ran.
 | # | Point | Rule |
 | --- | --- | --- |
 | 10 | `qra_v1`'s window before March 2024 | The 365-day window is a span of days, not a count of forecasts. Where v1 has no forecast inside it (1 January to 6 March 2024, Session 2's weather-archive gap), the fit uses the days that exist: 299 at the January 2025 refit, 330 in February, 358 in March. The window isn't extended and nothing is filled. Each refit logs its row and day counts |
+
+Clarifications 11 and 12, approved 2 December 2026, before `qgbm_v1` and `cqr_v1` ran and before any further attempt in any family.
+
+| # | Point | Rule |
+| --- | --- | --- |
+| 11 | `cqr_v1`'s edge cases | **(a) Rank out of range:** with k = ⌈(n + 1)(1 − α\_t)⌉, k > n (which includes α\_t ≤ 0) uses the largest score, and k < 1 (α\_t ≥ 1) uses the smallest. α\_t itself is never clipped. **(b) Smallest pool:** fewer than 100 scores in a pair's pool means no forecast for that day, logged, since a stored row needs every level. **(c) err\_t:** the share outside the interval among the day's periods that have both a `cqr` interval and an outturn published by the τ at which it is used. A day with no such period leaves α\_t unchanged |
+| 12 | What a further attempt may be | For `qra_v1`, `qgbm_v1` and `cqr_v1`, an attempt b or c is allowed only to fix a named bug in a stored attempt, shown by a test that fails on the old code. The fix must change no decision or clarification in this spec. The spec leaves these contestants nothing to tune, so the budget of decision 10 is for mistakes, not for searching. The writeup lists every attempt with its reason |
