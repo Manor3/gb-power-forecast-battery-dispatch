@@ -19,6 +19,7 @@ import contest
 import elexon
 import gbm
 import loaders
+import qgbm
 import qra
 import run_contest as rc
 import run_session2 as rs
@@ -167,7 +168,7 @@ def test_drift_looks_libraries_up_by_import_name_as_the_fingerprint_does(offline
 
 
 def test_members_not_built_yet_are_refused_before_any_work(offline):
-    offline.setattr(rc, "MEMBER", "qgbm_v1")
+    offline.setattr(rc, "MEMBER", "cqr_v1")
     offline.setattr(backtest, "run_backtest", explode)
     with pytest.raises(ValueError, match="isn't built yet"):
         rc.main()
@@ -318,3 +319,29 @@ def test_a_new_qra_attempt_brings_its_own_settings(monkeypatch):
     second = rc.member_config("qra_v1b")
     assert second["qra"]["window_days"] == 730 and second["code"] == first["code"]
     assert rc.member_config("qra_v1") == first                   # an attempt never moves an earlier one's config
+
+
+def test_qgbm_v1_runs_v1s_loop_with_quantile_loss_and_locks_its_code(with_history, capsys):
+    with_history.setattr(rc, "MEMBER", "qgbm_v1")
+    seen, real = {}, qgbm.forecast
+    def spy(name, outturn, wx_act, wx_fc, days, train_start, *args, **kwargs):
+        seen["train_start"] = train_start
+        return real(name, outturn, wx_act, wx_fc, days, train_start, *args, **kwargs)
+    with_history.setattr(qgbm, "forecast", spy)
+    rc.main()
+    assert seen["train_start"] == rs.TRAIN_START                  # v1's expanding window, from v1's start
+    assert "had crossed quantiles" in capsys.readouterr().out
+    rec, quantiles = record()
+    q = quantiles[quantiles["model"] == "qgbm_v1"]
+    assert len(q) == 14 * 48
+    levels = rec["levels"]
+    assert (q[levels[-1]] - q[levels[0]]).median() > 0           # a spread, sorted
+    con = contest.connect(rs.DB_PATH)
+    stored = dict(con.execute("SELECT model, config FROM contest_runs WHERE contest = ?", (rc.CONTEST,)).fetchall())
+    assert rc.code_drift(con) == []
+    con.close()
+    config = json.loads(stored["qgbm_v1"])
+    assert {"qgbm.py", "rearrange.py", "backtest.py", "gbm.py"} <= set(config["code"]) and "qra.py" not in config["code"]
+    assert "lightgbm" in config["packages"] and "sklearn" not in config["packages"]
+    assert config["qgbm"] == qgbm.SETTINGS and config["v1"]["params"]["objective"] == "regression"
+    assert store.config_diff(stored["v1_point"], rc.member_config("v1_point")) == []

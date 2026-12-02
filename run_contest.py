@@ -28,6 +28,7 @@ import gbtime
 import ladder
 import loaders
 import pit
+import qgbm
 import qra
 import run_session2 as s2
 import score
@@ -48,9 +49,10 @@ BUDGET = {"v1_point": 1, "neso_point": 1, "clim": 1, "dressed_naive": 1, "dresse
 ROOTS = ("backtest", "elexon", "weather", "loaders")
 LADDER_ROOTS = ROOTS + ("ladder",)
 QRA_ROOTS = ROOTS + ("qra",)
+QGBM_ROOTS = ROOTS + ("qgbm",)
 # Each contestant attempt's settings, by name: a new attempt adds an entry here, so the code its
 # earlier attempts locked never changes. A key's value never changes once that attempt has run.
-ATTEMPTS = {"qra_v1": qra.SETTINGS}
+ATTEMPTS = {"qra_v1": qra.SETTINGS, "qgbm_v1": qgbm.SETTINGS}
 REFERENCE = "gbm_v1"         # Session 2's v1, stored on the validation year
 REPRODUCE_TOL_MW = 1.0
 HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and neso forecasts; "
@@ -121,11 +123,12 @@ def member_config(member):
     fam = family(member)
     if fam == "v1_point":
         return {**v1, "member": member, "contest": CONTEST, **store.fingerprint(*ROOTS)}
-    if fam == "qra_v1":
+    if fam in ("qra_v1", "qgbm_v1"):
         if member not in ATTEMPTS:
             raise ValueError(f"{member} has no settings in ATTEMPTS: add them there before its run")
-        return {"member": member, "contest": CONTEST, "family": fam, "qra": ATTEMPTS[member], "v1": v1,
-                "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE, **store.fingerprint(*QRA_ROOTS)}
+        kind, roots = {"qra_v1": ("qra", QRA_ROOTS), "qgbm_v1": ("qgbm", QGBM_ROOTS)}[fam]
+        return {"member": member, "contest": CONTEST, "family": fam, kind: ATTEMPTS[member], "v1": v1,
+                "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE, **store.fingerprint(*roots)}
     config = {"member": member, "contest": CONTEST, "family": fam, "ladder": ladder.SETTINGS,
               "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE}
     if fam == "dressed_v1":
@@ -220,6 +223,15 @@ def qra_v1(con, inp, name):
     return qra.forecast(name, points(con, inp, "v1", oldest), inp.panel, inp.days, _levels(), inp.log, settings)
 
 
+def qgbm_v1(con, inp, name):
+    """v1's loop with quantile loss: the same data v1_point uses, one model per level."""
+    days, log = inp.days, inp.log
+    wx_act = loaders.load_weather("reanalysis", s2.HISTORY_START, days[-1], log, s2.DATA)
+    wx_fc = loaders.load_weather("forecast", days[0], days[-1], log, s2.DATA)
+    print(f"backtesting {name} on {VALIDATION_YEAR}: daily issue at τ, monthly refit of {len(_levels())} models...")
+    return qgbm.forecast(name, inp.outturn, wx_act, wx_fc, days, s2.TRAIN_START, _levels(), log)
+
+
 MEMBERS = {
     "v1_point": v1_point,
     "neso_point": lambda con, inp, name: ladder.neso_point(name, inp.ndf, inp.days, _levels(), inp.log),
@@ -228,7 +240,8 @@ MEMBERS = {
     "dressed_v1": _dressed("v1"),
     "dressed_neso": _dressed("neso"),
     "qra_v1": qra_v1,
-}   # builders by family, each called with the attempt's name; qgbm_v1 and cqr_v1 come next
+    "qgbm_v1": qgbm_v1,
+}   # builders by family, each called with the attempt's name; cqr_v1 comes next
 
 
 def reproduction_check(con, quantiles, days):
