@@ -16,6 +16,7 @@ import pytest
 
 import backtest
 import contest
+import cqr
 import elexon
 import gbm
 import loaders
@@ -168,6 +169,7 @@ def test_drift_looks_libraries_up_by_import_name_as_the_fingerprint_does(offline
 
 
 def test_members_not_built_yet_are_refused_before_any_work(offline):
+    offline.setattr(rc, "MEMBERS", {k: v for k, v in rc.MEMBERS.items() if k != "cqr_v1"})
     offline.setattr(rc, "MEMBER", "cqr_v1")
     offline.setattr(backtest, "run_backtest", explode)
     with pytest.raises(ValueError, match="isn't built yet"):
@@ -345,3 +347,52 @@ def test_qgbm_v1_runs_v1s_loop_with_quantile_loss_and_locks_its_code(with_histor
     assert "lightgbm" in config["packages"] and "sklearn" not in config["packages"]
     assert config["qgbm"] == qgbm.SETTINGS and config["v1"]["params"]["objective"] == "regression"
     assert store.config_diff(stored["v1_point"], rc.member_config("v1_point")) == []
+
+
+def test_cqr_v1_runs_on_its_stored_base_after_a_warm_up_and_closes_qgbm(with_history, capsys):
+    with_history.setattr(rc, "MEMBER", "qgbm_v1")
+    rc.main()
+    seen, real = {}, cqr.forecast
+    def spy(name, base, *args, **kwargs):
+        seen["base"] = base
+        return real(name, base, *args, **kwargs)
+    with_history.setattr(cqr, "forecast", spy)
+    with_history.setattr(rc, "MEMBER", "cqr_v1")
+    rc.main()
+    out = capsys.readouterr().out
+    assert "warm-up: backtesting qgbm_v1 on 2023-11-01 to 2023-12-31" in out and "ACI α on the last day" in out
+    rec, quantiles = record()
+    levels, keys = rec["levels"], ["settlement_date", "settlement_period"]
+    q, g = (quantiles[quantiles["model"] == m] for m in ("cqr_v1", "qgbm_v1"))
+    assert len(q) == 14 * 48
+    base = seen["base"]                                          # the warm-up first, then exactly the stored base
+    assert base["settlement_date"].min() == pd.Timestamp("2023-11-01")
+    within = base[base["settlement_date"] >= pd.Timestamp("2024-01-01")].sort_values(keys).reset_index(drop=True)
+    pd.testing.assert_frame_equal(within[keys + levels], g[keys + levels].sort_values(keys).reset_index(drop=True),
+                                  check_dtype=False, check_exact=True)   # the same floats; key dtypes may widen
+    con = contest.connect(rs.DB_PATH)
+    config = json.loads(con.execute("SELECT config FROM contest_runs WHERE contest = ? AND model = 'cqr_v1'",
+                                    (rc.CONTEST,)).fetchone()[0])
+    assert rc.code_drift(con) == []
+    con.close()
+    assert {"cqr.py", "qgbm.py", "rearrange.py"} <= set(config["code"])
+    assert config["cqr"]["base"] == "qgbm_v1" and config["qgbm"] == qgbm.SETTINGS and config["cqr"]["gamma"] == 0.005
+    with_history.setitem(rc.ATTEMPTS, "qgbm_v1b", qgbm.SETTINGS)   # clarification 7: the qgbm family is closed now
+    with_history.setattr(rc, "MEMBER", "qgbm_v1b")
+    with_history.setattr(qgbm, "forecast", explode)
+    with pytest.raises(ValueError, match="qgbm family closed when cqr_v1 ran"):
+        rc.main()
+
+
+def test_cqr_without_its_base_is_refused_before_any_work(offline):
+    offline.setattr(rc, "MEMBER", "cqr_v1")
+    offline.setattr(qgbm, "forecast", explode)
+    offline.setattr(cqr, "forecast", explode)
+    with pytest.raises(ValueError, match="base qgbm_v1 hasn't run on validation"):
+        rc.main()
+
+
+def test_the_warm_up_is_the_two_whole_months_before():
+    days = rc.warm_up_days(date(2025, 1, 1))
+    assert (days[0], days[-1], len(days)) == (pd.Timestamp("2024-11-01"), pd.Timestamp("2024-12-31"), 61)
+    assert days[0] <= cqr.window("2025-01-01")[0]                # it covers the first day's whole pool

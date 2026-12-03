@@ -23,6 +23,7 @@ import pandas as pd
 import backtest
 import calibration
 import contest
+import cqr
 import evaluate
 import gbtime
 import ladder
@@ -50,9 +51,11 @@ ROOTS = ("backtest", "elexon", "weather", "loaders")
 LADDER_ROOTS = ROOTS + ("ladder",)
 QRA_ROOTS = ROOTS + ("qra",)
 QGBM_ROOTS = ROOTS + ("qgbm",)
+CQR_ROOTS = ROOTS + ("qgbm", "cqr")   # the warm-up runs the base's code, so it is locked too
 # Each contestant attempt's settings, by name: a new attempt adds an entry here, so the code its
 # earlier attempts locked never changes. A key's value never changes once that attempt has run.
-ATTEMPTS = {"qra_v1": qra.SETTINGS, "qgbm_v1": qgbm.SETTINGS}
+ATTEMPTS = {"qra_v1": qra.SETTINGS, "qgbm_v1": qgbm.SETTINGS,
+            "cqr_v1": {**cqr.SETTINGS, "base": "qgbm_v1"}}   # clarification 7: the base is named in the config
 REFERENCE = "gbm_v1"         # Session 2's v1, stored on the validation year
 REPRODUCE_TOL_MW = 1.0
 HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and neso forecasts; "
@@ -114,6 +117,25 @@ def check_budget(con, member):
         raise ValueError(f"the {fam} family has used its {BUDGET[fam]} validation attempt(s): {', '.join(used)}")
 
 
+def check_order(con, member):
+    """Clarification 7: cqr needs its base stored, and once cqr has run the qgbm family is closed."""
+    stored = [m for (m,) in con.execute("SELECT model FROM contest_runs WHERE contest = ? AND stage = 'validation'",
+                                        (CONTEST,))]
+    fam = family(member)
+    if fam == "qgbm_v1":
+        done = [m for m in stored if family(m) == "cqr_v1"]
+        if done:
+            raise ValueError(f"the qgbm family closed when {done[0]} ran (clarification 7): no more qgbm attempts")
+    if fam == "cqr_v1":
+        base = ATTEMPTS[member]["base"] if member in ATTEMPTS else None
+        qgbms = [m for m in stored if family(m) == "qgbm_v1"]
+        if base not in stored:
+            raise ValueError(f"{member}'s base {base} hasn't run on validation: run it first")
+        if qgbms != [base]:
+            raise ValueError(f"stored qgbm attempts {qgbms}: clarification 9 picks the base among several, "
+                             f"which this script doesn't do yet")
+
+
 def member_config(member):
     """What defines a member: its rules, its name, and the lock on its code and libraries.
 
@@ -129,6 +151,13 @@ def member_config(member):
         kind, roots = {"qra_v1": ("qra", QRA_ROOTS), "qgbm_v1": ("qgbm", QGBM_ROOTS)}[fam]
         return {"member": member, "contest": CONTEST, "family": fam, kind: ATTEMPTS[member], "v1": v1,
                 "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE, **store.fingerprint(*roots)}
+    if fam == "cqr_v1":
+        if member not in ATTEMPTS:
+            raise ValueError(f"{member} has no settings in ATTEMPTS: add them there before its run")
+        base = ATTEMPTS[member]["base"]
+        return {"member": member, "contest": CONTEST, "family": fam, "cqr": ATTEMPTS[member],
+                "qgbm": ATTEMPTS[base], "v1": v1, "issue_time": gbtime.ISSUE_TIME.isoformat(),
+                "history": HISTORY_RULE, **store.fingerprint(*CQR_ROOTS)}
     config = {"member": member, "contest": CONTEST, "family": fam, "ladder": ladder.SETTINGS,
               "issue_time": gbtime.ISSUE_TIME.isoformat(), "history": HISTORY_RULE}
     if fam == "dressed_v1":
@@ -232,6 +261,29 @@ def qgbm_v1(con, inp, name):
     return qgbm.forecast(name, inp.outturn, wx_act, wx_fc, days, s2.TRAIN_START, _levels(), log)
 
 
+def warm_up_days(first):
+    """Clarification 7: the two whole months before the first target day (November and December 2024)."""
+    first = pd.Timestamp(first)
+    return pd.date_range(first - pd.DateOffset(months=2), first - pd.Timedelta(days=1))
+
+
+def cqr_v1(con, inp, name):
+    """The base backtested over the warm-up (not stored), then its stored rows, then CQR with ACI."""
+    settings, log, days, levels = ATTEMPTS[name], inp.log, inp.days, _levels()
+    base_name, warm = ATTEMPTS[name]["base"], warm_up_days(inp.days[0])
+    wx_act = loaders.load_weather("reanalysis", s2.HISTORY_START, warm[-1].date(), log, s2.DATA)
+    wx_fc = loaders.load_weather("forecast", warm[0].date(), warm[-1].date(), log, s2.DATA)
+    print(f"warm-up: backtesting {base_name} on {warm[0]:%Y-%m-%d} to {warm[-1]:%Y-%m-%d} (pool only, not stored)...")
+    warm_rows = qgbm.forecast(f"{base_name}_warmup", inp.outturn, wx_act, wx_fc, warm, s2.TRAIN_START, levels, log)
+    stored = contest.read_quantiles(con, CONTEST, models=[base_name], start=days[0], end=days[-1])
+    base = pd.concat([warm_rows[cqr.KEYS + levels], stored[cqr.KEYS + levels]], ignore_index=True)
+    print(f"CQR with ACI on {len(stored):,} stored {base_name} rows, pool from {len(warm_rows):,} warm-up rows first...")
+    q, path = cqr.forecast(name, base, inp.panel, days, levels, log, settings)
+    last = path.iloc[-1]
+    print("  ACI α on the last day: " + ", ".join(f"{u:g} {last[u]:.4f}" for u, _ in cqr.pairs(levels)))
+    return q
+
+
 MEMBERS = {
     "v1_point": v1_point,
     "neso_point": lambda con, inp, name: ladder.neso_point(name, inp.ndf, inp.days, _levels(), inp.log),
@@ -241,7 +293,8 @@ MEMBERS = {
     "dressed_neso": _dressed("neso"),
     "qra_v1": qra_v1,
     "qgbm_v1": qgbm_v1,
-}   # builders by family, each called with the attempt's name; cqr_v1 comes next
+    "cqr_v1": cqr_v1,
+}   # builders by family, each called with the attempt's name
 
 
 def reproduction_check(con, quantiles, days):
@@ -305,6 +358,7 @@ def main():
             if family(m) not in MEMBERS:
                 raise ValueError(f"{m} isn't built yet: this script can run {', '.join(MEMBERS)}")
             check_budget(con, m)
+            check_order(con, m)
             configs[m] = member_config(m)
             contest.check_validation(con, CONTEST, m, configs[m])
         inp = Inputs(s2.year_days(VALIDATION_YEAR), log)
