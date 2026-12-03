@@ -22,6 +22,7 @@ this file is the state of play. The standing rules are in `CLAUDE.md`.
 | Floor | `dressed_naive` | 1,663.9 | 48.9 / 77.2 / 86.6% | 8,586 |
 | Sanity | `clim` | 1,819.5 | 35.4 / 62.2 / 73.4% | 6,581 |
 | Contestant | `qra_v1` (2 Dec) | 788.6 | 48.2 / 78.7 / 89.2% | 4,279 |
+| Contestant | `qgbm_v1` (2 Dec) | 818.8 | 31.0 / 56.1 / 67.7% | 2,755 |
 
 - **`v1_point` reproduced Session 2's v1 exactly:** MAE 1,049.0 MW both ways, largest
   single-period difference 0.00 MW over 17,520 periods.
@@ -134,6 +135,12 @@ config locks its new module too; `member_config` needs a branch per family.
   season-average spread: 96-97% coverage at 90% in May and September, 75-80% in December
   and January. The obvious fix (a shorter window, or a daily refit) would change what
   `Spec.md` section 5 fixes, so no further attempt was run: approved 2 December 2026.
+- **For the writeup, `qgbm_v1`: 1 of 3 attempts used, no bug found.** CRPS +40.4 MW against the
+  null (DM p < 0.001 on validation). Its median matched v1's MAE (1,049.0 MW) and its training
+  rows matched v1's at all 12 refits, but its 90% interval covered 67.7%. A spread has to be
+  learned from out-of-sample errors: qgbm learned it from in-sample residuals under the true
+  weather, which never contain the weather-forecast error. 99.94% of rows crossed before sorting:
+  19 separate models, with adjacent levels about 65 MW apart in the centre.
 - **Further attempts (clarification 12):** for all three contestants, an attempt b or c only
   fixes a named bug in a stored attempt, shown by a test that fails on the old code, with no
   change to any decision. The writeup lists every attempt and its reason.
