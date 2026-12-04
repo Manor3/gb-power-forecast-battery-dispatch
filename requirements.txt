@@ -13,3 +13,5 @@ pytest==9.1.1
 # Probabilistic module: QuantileRegressor, and the scipy solver under it
 scikit-learn==1.9.0
 scipy==1.17.1
+# Support check (Spec.md section 7, clarification 15): Norman's package, pinned to one commit
+common-support @ git+https://github.com/Manor3/common-support@87d6525510fdfc10b472fc8f3bd7c15509b3ffdc

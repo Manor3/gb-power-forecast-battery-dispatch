@@ -10,6 +10,8 @@ output for ONE model: keys, 'actual', and one column per level.
 
 PIT here is the probability integral transform; pit.py is point-in-time.
 """
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -134,12 +136,8 @@ def daily(values, dates):
     return pd.Series(v, index=pd.DatetimeIndex(d)).groupby(level=0).mean()
 
 
-def block_bootstrap_ratio(num, den, block=7, n_boot=2000, alpha=0.05, seed=0):
-    """Percentile interval for sum(num) / sum(den), resampling days in moving blocks.
-
-    num, den: per-day totals in date order, e.g. hits and periods. Blocks of consecutive days keep
-    each resample's serial correlation (weather regimes last), so the interval isn't too narrow.
-    """
+def _block_ratios(num, den, block, n_boot, seed):
+    """sum(num) / sum(den) in each of n_boot resamples of the days, drawn in moving blocks."""
     num, den = np.asarray(num, dtype=float), np.asarray(den, dtype=float)
     n = num.size
     if num.ndim != 1 or den.shape != num.shape or n == 0:
@@ -152,9 +150,22 @@ def block_bootstrap_ratio(num, den, block=7, n_boot=2000, alpha=0.05, seed=0):
     n_blocks = -(-n // block)
     starts = rng.integers(0, n - block + 1, size=(n_boot, n_blocks))
     idx = (starts[:, :, None] + np.arange(block)).reshape(n_boot, -1)[:, :n]
-    stats = num[idx].sum(axis=1) / den[idx].sum(axis=1)
-    lo, hi = np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+    return num[idx].sum(axis=1) / den[idx].sum(axis=1)
+
+
+def block_bootstrap_ratio(num, den, block=7, n_boot=2000, alpha=0.05, seed=0):
+    """Percentile interval for sum(num) / sum(den), resampling days in moving blocks.
+
+    num, den: per-day totals in date order, e.g. hits and periods. Blocks of consecutive days keep
+    each resample's serial correlation (weather regimes last), so the interval isn't too narrow.
+    """
+    lo, hi = np.quantile(_block_ratios(num, den, block, n_boot, seed), [alpha / 2, 1 - alpha / 2])
     return float(lo), float(hi)
+
+
+def block_bootstrap_se(num, den, block=7, n_boot=2000, seed=0):
+    """Standard error of sum(num) / sum(den): the standard deviation of the same block resamples."""
+    return float(_block_ratios(num, den, block, n_boot, seed).std())
 
 
 def holm(pvalues):
@@ -250,6 +261,79 @@ def gate(frame, levels, nominals=(0.5, 0.9), overall_tol=0.02, monthly_tol=0.05)
             if abs(share - c) > monthly_tol:
                 failures.append((month, c, float(share)))
     return {"passed": not failures, "overall": overall, "failures": failures}
+
+
+def worst_miss(result, overall_tol=0.02, monthly_tol=0.05):
+    """Clarification 9's fallback: the largest distance outside its band across the gate's checks, in points.
+    result: what gate returned, with the same tolerances. 0 when the gate passed."""
+    return max((100 * (abs(share - c) - (overall_tol if scope == "overall" else monthly_tol))
+                for scope, c, share in result["failures"]), default=0.0)
+
+
+# --- the gate's checks against chance (clarification 14: secondary, never deciding a win) ---
+
+BAND_Z = 1.96   # a 95% band, as section 4's
+
+
+def month_checks(hits, periods, months, nominal, block=7, n_boot=2000, seed=0, z=BAND_Z):
+    """The overall check, then one row per month: coverage against nominal ± z standard errors.
+
+    hits, periods, months: per day, in date order. The year's standard error comes from section 4's
+    block bootstrap over all the days; a month's is that times sqrt(days in the year / days in the month).
+    A month is too short to measure its own noise when misses come in spells, so the year measures it.
+    """
+    per_day = pd.DataFrame({"hits": np.asarray(hits, dtype=float), "periods": np.asarray(periods, dtype=float),
+                            "month": np.asarray(months)})
+    se_year = block_bootstrap_se(per_day["hits"], per_day["periods"], block, n_boot, seed)
+    rows = []
+    for scope, g in [("overall", per_day), *per_day.groupby("month", sort=True)]:
+        share = g["hits"].sum() / g["periods"].sum()
+        half = z * se_year * np.sqrt(len(per_day) / len(g))
+        rows.append({"scope": scope, "nominal": nominal, "coverage": float(share), "days": len(g),
+                     "half_width": float(half), "outside": bool(abs(share - nominal) > half)})
+    return pd.DataFrame(rows)
+
+
+def zero_width(q, levels, nominal):
+    """Whether the central interval has zero width in every period, as a point forecast's does."""
+    q = np.asarray(q, dtype=float)
+    i, j = _pair(_levels(levels), nominal)
+    return bool((q[:, j] == q[:, i]).all())
+
+
+def month_bands(frame, levels, nominals=(0.5, 0.9), block=7, n_boot=2000, seed=0):
+    """Clarification 14 for one member: month_checks for each interval, from a read_quantiles frame.
+
+    An interval with zero width in every period has no coverage to check: its rows show n/a (coverage,
+    band and 'outside' missing), so the point references aren't counted as outside every band.
+    """
+    q, y, dates = _frame(frame, levels)
+    days = pd.DataFrame({"day": pd.to_datetime(dates).to_numpy(), "month": calendar_keys(frame)["month"].to_numpy()})
+    tables = []
+    for c in nominals:
+        per_day = days.assign(hit=covered(q, y, levels, c)).groupby("day", sort=True).agg(
+            month=("month", "first"), hits=("hit", "sum"), periods=("hit", "size"))
+        table = month_checks(per_day["hits"], per_day["periods"], per_day["month"], c, block, n_boot, seed)
+        table["outside"] = table["outside"].astype("boolean")
+        if zero_width(q, levels, c):
+            table[["coverage", "half_width"]] = np.nan
+            table["outside"] = pd.array([pd.NA] * len(table), dtype="boolean")
+        tables.append(table)
+    return pd.concat(tables, ignore_index=True)
+
+
+def chance_count(table, alpha=0.05):
+    """Month-checks outside their bands against the number expected by chance, with the binomial tail
+    P(at least that many). Approximate: a month's two checks share their days.
+
+    Checks showing n/a (a zero-width interval) aren't counted. With none left, every number is None: n/a.
+    """
+    months = table[(table["scope"] != "overall") & table["outside"].notna()]
+    if months.empty:
+        return {"checks": 0, "outside": None, "expected": None, "p_at_least": None}
+    n, k = len(months), int(months["outside"].astype(bool).sum())
+    tail = sum(math.comb(n, i) * alpha ** i * (1 - alpha) ** (n - i) for i in range(k, n + 1))
+    return {"checks": n, "outside": k, "expected": n * alpha, "p_at_least": float(tail)}
 
 
 # --- the kill rule (section 6) ---

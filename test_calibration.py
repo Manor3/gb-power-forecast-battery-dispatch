@@ -296,6 +296,114 @@ def test_the_gate_passes_calibration_and_names_the_month_that_breaks():
     assert {where for where, _, _ in result["failures"]} == {"overall", "2025-06"}
 
 
+# --- the gate's checks against chance (clarification 14) ---
+
+def per_day(frame, nominal):
+    q, y, dates = cal._frame(frame, GRID)
+    hit = pd.Series(cal.covered(q, y, GRID, nominal), index=pd.DatetimeIndex(dates))
+    return hit.groupby(level=0).sum().to_numpy(dtype=float), hit.groupby(level=0).size().to_numpy(dtype=float)
+
+
+def test_a_months_band_is_the_years_noise_scaled_to_its_days():
+    w = world()
+    frame = member(w, "m", w["mean"], 1_000)
+    table = cal.month_bands(frame, GRID)
+    assert list(table["scope"]) == ["overall", *[f"2025-{m:02d}" for m in range(1, 13)]] * 2
+    for c in (0.5, 0.9):
+        hits, periods = per_day(frame, c)
+        se = cal.block_bootstrap_se(hits, periods, block=7, n_boot=2000, seed=0)   # section 4's resamples
+        t = table[table["nominal"] == c].set_index("scope")
+        assert t.loc["overall", "half_width"] == pytest.approx(1.96 * se, rel=1e-12)
+        assert t.loc["2025-02", "half_width"] == pytest.approx(1.96 * se * math.sqrt(365 / 28), rel=1e-12)
+        assert t.loc["2025-03", "half_width"] == pytest.approx(1.96 * se * math.sqrt(365 / 31), rel=1e-12)
+        assert t.loc["overall", "coverage"] == pytest.approx(hits.sum() / periods.sum(), rel=1e-12)
+        assert (t["outside"] == ((t["coverage"] - c).abs() > t["half_width"])).all()   # a band around nominal
+
+
+def test_an_overconfident_month_falls_outside_and_calibrated_months_mostly_do_not():
+    w = world()
+    june = (w["settlement_date"].dt.month == 6).to_numpy()
+    table = cal.month_bands(member(w, "m", w["mean"], np.where(june, 400.0, 1_000.0)), GRID)
+    outside = table[table["outside"]]
+    assert {("2025-06", 0.5), ("2025-06", 0.9)} <= set(zip(outside["scope"], outside["nominal"]))
+    others = table[(table["scope"] != "overall") & (table["scope"] != "2025-06")]
+    assert others["outside"].sum() <= 3
+
+
+def test_on_the_band_counts_as_inside():
+    t = cal.month_checks([24.0, 24.0, 24.0], [48.0, 48.0, 48.0], ["2025-01"] * 3, 0.5, block=1, n_boot=50)
+    assert t["half_width"].iloc[0] == 0 and not t["outside"].any()   # exactly nominal, a zero-width band
+
+
+def test_bands_from_the_year_hold_a_calibrated_member_near_5_percent():
+    """Days of 48 periods that miss together, calibrated on average: about 5% of month checks fall outside."""
+    rng = np.random.default_rng(14)
+    months = np.repeat(np.arange(12), [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+    nominal = np.clip(0.9 + 0.12 * rng.standard_normal(1_000_000), 0, 1).mean()   # the coverage these days have
+    outside = checks = 0
+    for _ in range(40):
+        p = np.clip(0.9 + 0.12 * rng.standard_normal(months.size), 0, 1)   # each day's chance of a hit
+        hits = rng.binomial(48, p).astype(float)
+        t = cal.month_checks(hits, np.full(months.size, 48.0), months, nominal, n_boot=500)
+        months_only = t[t["scope"] != "overall"]
+        outside, checks = outside + months_only["outside"].sum(), checks + len(months_only)
+    assert 0.02 < outside / checks < 0.09
+
+
+def test_the_count_against_chance():
+    table = pd.DataFrame({"scope": ["overall"] + [f"m{i}" for i in range(24)],
+                          "outside": [True] + [True] * 3 + [False] * 21})
+    count = cal.chance_count(table)
+    assert (count["checks"], count["outside"], count["expected"]) == (24, 3, pytest.approx(1.2))
+    assert count["p_at_least"] == pytest.approx(1 - sum(math.comb(24, i) * 0.05 ** i * 0.95 ** (24 - i)
+                                                        for i in range(3)))   # about 0.116
+    assert cal.chance_count(table.assign(outside=False))["p_at_least"] == pytest.approx(1.0)
+
+
+def test_the_worst_miss_is_the_largest_distance_outside_a_band_in_points():
+    """Clarification 9's fallback: overall checks have a ±2-point band, month checks ±5."""
+    failures = [("overall", 0.5, 0.53), ("2025-01", 0.9, 0.80), ("2025-02", 0.5, 0.56)]   # 1, 5 and 1 point out
+    assert cal.worst_miss({"failures": failures}) == pytest.approx(5.0)
+    assert cal.worst_miss({"failures": [("overall", 0.9, 0.85)]}) == pytest.approx(3.0)
+    assert cal.worst_miss({"failures": [("2025-03", 0.9, 0.83)]}) == pytest.approx(2.0)
+    assert cal.worst_miss({"failures": []}) == 0.0                                        # the gate passed
+
+
+def test_a_point_forecast_shows_n_a_not_24_of_24():
+    """Clarification 14: a zero-width interval has no coverage to check, so nothing is counted."""
+    w = world()
+    point = member(w, "v1_point", w["mean"], 0.0)              # the same value at every level
+    table = cal.month_bands(point, GRID)
+    months = table[table["scope"] != "overall"]
+    assert len(months) == 24 and months["outside"].isna().all() and months["coverage"].isna().all()
+    assert table["half_width"].isna().all()
+    assert cal.chance_count(table) == {"checks": 0, "outside": None, "expected": None, "p_at_least": None}
+
+
+def test_only_an_interval_with_zero_width_everywhere_shows_n_a():
+    w = world()
+    spread = member(w, "m", w["mean"], 1_000)
+    q = spread[GRID].to_numpy(copy=True)
+    q[:, GRID.index(0.25)] = q[:, GRID.index(0.75)] = q[:, GRID.index(0.5)]   # the 50% interval collapses
+    collapsed = spread.copy()
+    collapsed[GRID] = q
+    table = cal.month_bands(collapsed, GRID)
+    assert table.loc[table["nominal"] == 0.5, "outside"].isna().all()
+    assert table.loc[table["nominal"] == 0.9, "outside"].notna().all()
+    assert cal.chance_count(table)["checks"] == 12                         # the 90% interval's months only
+    q[0, GRID.index(0.75)] += 1.0                                          # one period with width: checked
+    collapsed[GRID] = q
+    assert cal.month_bands(collapsed, GRID)["outside"].notna().all()
+
+
+def test_the_standard_error_and_the_percentile_band_share_their_resamples():
+    hits = np.random.default_rng(12).binomial(48, 0.9, size=365).astype(float)
+    days = np.full(365, 48.0)
+    lo, hi = cal.block_bootstrap_ratio(hits, days, n_boot=4000, seed=5)
+    se = cal.block_bootstrap_se(hits, days, n_boot=4000, seed=5)
+    assert (hi - lo) / (2 * 1.96 * se) == pytest.approx(1.0, abs=0.08)
+
+
 # --- the kill rule ---
 
 def test_compare_runs_dm_on_daily_crps_over_shared_periods():
