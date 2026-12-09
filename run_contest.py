@@ -18,24 +18,37 @@ After validation, STAGE moves on, set by hand each time:
 - "test" (step 6), once, from 8 January 2027: every frozen member on the test period, stored in one transaction
   (run_test). A run that stops has shown nothing about the test period; check_stopped_run reads its record.
 - "score": section 6 on the stored test, with clarifications 14 and 15. Read-only, so it can run again (run_score).
+And before the freeze, as often as needed: "rehearsal", the test's checks and cqr's exact replay of the validation
+days on real data, read-only and from the cache only (run_rehearsal). compare_rehearsal lists what has changed
+since a rehearsal's record.
+
+A command-line argument overrides the STAGE line, so running a stage needn't edit this file:
+    python run_contest.py rehearsal        python run_contest.py compare 1
 """
 import contextlib
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
+import hashlib
 import importlib.metadata
+import inspect
 import io
 import json
+from pathlib import Path
 import re
+import sqlite3
 import sys
+import tempfile
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import requests
 
 import backtest
 import calibration
 import contest
 import cqr
+import elexon
 import evaluate
 import gbtime
 import ladder
@@ -48,6 +61,7 @@ import run_session2 as s2
 import score
 import store
 import support
+import weather
 
 CONTEST = "demand_q1"
 TARGET = "indo_mw"
@@ -76,7 +90,8 @@ HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and
                 "within it: this contest's v1_point, and NESO's last vintage at τ")   # clarification 6
 
 # The test: never part of a member's config, which must stay exactly as it was frozen.
-STAGE = "validation"     # then "freeze", "test" (once, from 8 January 2027, after the audit) and "score": see above
+STAGE = "validation"     # then "freeze", "test" (once, from 8 January 2027, after the audit) and "score": see above.
+                         # "rehearsal" before the freeze. A command-line argument overrides this line
 SCORE_AFTER_DAYS = 8     # decision 1: the test period is scored from 8 January 2027, a week after it ends
 TEST_ORDER = ("v1_point", "neso_point", "clim", "dressed_naive", "dressed_v1", "dressed_neso",
               "qra_v1", "qgbm_v1", "cqr_v1")   # families, each after the members it reads
@@ -742,6 +757,341 @@ def _test_run(con, log, held):
     print(f"Stored the test period's outturn. The {len(held)} log lines held back until the save are in the log now.")
 
 
+# --- the rehearsal: the test's first steps on real data, before the freeze (Norman, 4 December 2026) ---
+#
+# The test's checks in its order, then the very replay_cqr call _test_run makes, and nothing after it. It reads the
+# validation days only, opens the store read-only, refuses every download, and writes nothing but its own numbered
+# record. The date gate is skipped, and the freeze's two checks are replaced by their equivalents on validation:
+# every validated member's stored config against member_config, and clarification 9's pick with cqr's base.
+#
+# A later change to check_stopped_run that the preview below prompts must vouch for lines by date or phase (the
+# replay of the validation days), never by line type: the same α line in a stopped test run could be about 2026.
+
+REHEARSAL = "log_contest_rehearsal"
+LOADS = {name: inspect.signature(getattr(loaders, name)) for name in ("load_indo", "load_weather", "load_ndf")}
+CACHE_DIRS = ("indo", "ndf", "weather")   # the cached inputs: Elexon's INDO, NESO's NDF, the weather
+
+
+class CacheOnly(RuntimeError):
+    """A download during the rehearsal. Not a requests or value error, so no loader retries or swallows it."""
+
+
+def rehearsal_stem(number, data=None):
+    """The stem of the number-th rehearsal's log (.csv), console record (.txt) and record (.json)."""
+    return (s2.DATA if data is None else data) / f"{REHEARSAL}_{number}"
+
+
+def _next_rehearsal():
+    """Every rehearsal keeps its record under its own number, apart from the test runs' numbering."""
+    number = 1
+    while any(rehearsal_stem(number).with_suffix(s).exists() for s in (".csv", ".txt", ".json")):
+        number += 1
+    return number
+
+
+def connect_read_only(path):
+    """The store, opened so that nothing can be written to it."""
+    path = Path(path).resolve()
+    if not path.exists():
+        raise ValueError(f"no store at {path}: there is nothing to rehearse")
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+
+
+def code_blobs(repo=None):
+    """The git blob ID (store.blob_id) of every .py file in the repo, by path."""
+    repo = store.REPO if repo is None else Path(repo)
+    out = {}
+    for f in sorted(repo.rglob("*.py")):
+        rel = f.relative_to(repo)
+        if not any(p.startswith(".") or p in ("__pycache__", "data") for p in rel.parts[:-1]):
+            out[rel.as_posix()] = store.blob_id(f)
+    return out
+
+
+def package_versions(repo=None):
+    """The installed version of every library requirements.txt pins, by distribution name."""
+    repo = store.REPO if repo is None else Path(repo)
+    out = {}
+    for line in (repo / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            name = re.split(r"\s*(?:==|@)\s*", line)[0]
+            try:
+                out[name] = importlib.metadata.version(name)
+            except importlib.metadata.PackageNotFoundError:
+                out[name] = None
+    return out
+
+
+def _test_period_file(path):
+    """A cached month of the test period, such as weather/reanalysis_2026-01.csv: listed, never opened."""
+    m = re.search(r"(\d{4})-(\d{2})\.csv$", path.name)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (TEST_START.year, TEST_START.month)
+
+
+def cache_files(data=None):
+    """Every cached input file, by path under data/: a SHA-256 of its bytes; for a month of the test period only its
+    size and modification time, since nothing reads the test period before the test."""
+    data = s2.DATA if data is None else Path(data)
+    out = {}
+    for folder in CACHE_DIRS:
+        for f in sorted((data / folder).rglob("*")):
+            if not f.is_file():
+                continue
+            if _test_period_file(f):
+                st = f.stat()
+                out[f.relative_to(data).as_posix()] = f"not read: {st.st_size} bytes, modified {st.st_mtime_ns}"
+            else:
+                out[f.relative_to(data).as_posix()] = "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
+    return out
+
+
+def what_it_ran_on(data=None, repo=None):
+    """Code, libraries, Python and the cached inputs: what compare_rehearsal checks again later."""
+    return {"python": sys.version, "code": code_blobs(repo), "packages": package_versions(repo),
+            "cache": cache_files(data)}
+
+
+def data_listing(data):
+    """Every file under data/ with its size and modification time: a file a run wrote shows up as a change."""
+    out = {}
+    for f in sorted(Path(data).rglob("*")):
+        if f.is_file():
+            st = f.stat()
+            out[f.relative_to(data).as_posix()] = [st.st_size, st.st_mtime_ns]
+    return out
+
+
+def _listing_changes(before, after):
+    return ([f"added {k}" for k in sorted(after.keys() - before.keys())]
+            + [f"removed {k}" for k in sorted(before.keys() - after.keys())]
+            + [f"changed {k}" for k in sorted(before.keys() & after.keys()) if before[k] != after[k]])
+
+
+@contextlib.contextmanager
+def _patched(changes):
+    """Set each (object, attribute, value) and put every one back however the block ends: pytest and the Spyder
+    console run later stages in the same process."""
+    saved = [(obj, attr, getattr(obj, attr)) for obj, attr, _ in changes]
+    try:
+        for obj, attr, value in changes:
+            setattr(obj, attr, value)
+        yield
+    finally:
+        for obj, attr, value in reversed(saved):
+            setattr(obj, attr, value)
+
+
+def _refuse(what):
+    def refuse(*args, **kwargs):
+        raise CacheOnly(f"{what} was called, but the rehearsal reads the cache only: a cached file is missing, so "
+                        f"the test's replay would download it too. Find out why before going on")
+    return refuse
+
+
+def _guards(record, replayed):
+    """Cache only: each fetcher where loaders looks it up, and requests itself under any other binding. Every load's
+    date range goes into the record, and cqr's output into replayed, for the diagnostics."""
+    def spy(name, fn):
+        def load(*args, **kwargs):
+            a = LOADS[f"load_{name}"].bind(*args, **kwargs).arguments   # the loaders' own signatures
+            record["loads"].append({"load": name, "kind": a.get("kind"), "start": str(pd.Timestamp(a["start"]).date()),
+                                    "end": str(pd.Timestamp(a["end"]).date())})
+            return fn(*args, **kwargs)
+        return load
+
+    real_cqr = cqr.forecast
+
+    def capture(*args, **kwargs):
+        out = real_cqr(*args, **kwargs)
+        replayed.append(out[0])
+        return out
+
+    return [(elexon, "fetch_indo", _refuse("elexon.fetch_indo")),
+            (elexon, "fetch_ndf_vintages", _refuse("elexon.fetch_ndf_vintages")),
+            (weather, "fetch_sites", _refuse("weather.fetch_sites")),
+            (requests.Session, "request", _refuse("requests")),
+            (loaders, "load_indo", spy("indo", loaders.load_indo)),
+            (loaders, "load_weather", spy("weather", loaders.load_weather)),
+            (loaders, "load_ndf", spy("ndf", loaders.load_ndf)),
+            (cqr, "forecast", capture)]
+
+
+def _normalised(frame):
+    keys, levels = ["settlement_date", "settlement_period"], _levels()
+    f = frame[keys + ["issue_time"] + levels].rename(columns={u: f"q{i}" for i, u in enumerate(levels)})
+    return f.assign(settlement_date=pd.to_datetime(f["settlement_date"]).dt.as_unit("ns"),
+                    settlement_period=f["settlement_period"].astype("int64"),
+                    issue_time=pd.to_datetime(f["issue_time"], utc=True).dt.as_unit("ns"))
+
+
+def warm_up_pool_days(name, days):
+    """The days whose cqr pool still holds warm-up rows (clarification 7): for 2025, 1 January to 26 February."""
+    warm_end = warm_up_days(days[0])[-1]
+    return [d for d in days if cqr.window(d, ATTEMPTS[name])[0] <= warm_end]
+
+
+def replay_diagnostics(con, name, rows, data=None):
+    """Where a replay that doesn't give back its stored rows differs from them (the validation days only)."""
+    levels, keys = _levels(), ["settlement_date", "settlement_period"]
+    both = _normalised(contest.read_quantiles(con, CONTEST, models=[name])).merge(
+        _normalised(rows), on=keys, how="outer", suffixes=("_stored", "_new"), indicator=True)
+    matched = (both["_merge"] == "both").to_numpy()
+    a = both[[f"q{i}_stored" for i in range(len(levels))]].to_numpy(dtype=float)
+    b = both[[f"q{i}_new" for i in range(len(levels))]].to_numpy(dtype=float)
+    differs = (a != b) & matched[:, None]
+    issue = matched & (both["issue_time_stored"] != both["issue_time_new"]).to_numpy()
+    bad = differs.any(axis=1) | issue | ~matched
+    days = sorted({d.date() for d in both.loc[bad, "settlement_date"]})
+    col = {u: i for i, u in enumerate(levels)}
+    pairs = [f"{u:g}/{v:g}" for u, v in cqr.pairs(levels, ATTEMPTS[name])
+             if differs[:, col[u]].any() or differs[:, col[v]].any()]
+    unpaired = [f"{u:g}" for u in levels if differs[:, col[u]].any() and not any(
+        u in p for p in cqr.pairs(levels, ATTEMPTS[name]))]
+    pooled = warm_up_pool_days(name, _validation_days())
+    ran = con.execute("SELECT created_utc FROM contest_runs WHERE contest = ? AND model = ? AND stage = 'validation'",
+                      (CONTEST, name)).fetchone()[0]
+    ran_ns = pd.Timestamp(ran).tz_convert("UTC").value
+    data = s2.DATA if data is None else Path(data)
+    modified = sorted(f.relative_to(data).as_posix() for folder in CACHE_DIRS for f in (data / folder).rglob("*")
+                      if f.is_file() and f.stat().st_mtime_ns > ran_ns)
+    gap = np.abs(a - b)[differs]
+    return {"first_date": str(days[0]) if days else None,
+            "values_differ": int(differs.sum()), "rows_differ": int(bad.sum()), "days_differ": len(days),
+            "rows_in_one_only": int((~matched).sum()), "issue_times_differ": int(issue.sum()),
+            "largest_abs_mw": float(gap.max()) if gap.size else 0.0,
+            "pairs_differ": pairs, "other_levels_differ": unpaired,
+            "warm_up_pool_days": f"{pooled[0]} to {pooled[-1]}" if pooled else None,
+            "all_within_warm_up_pool_days": bool(days) and bool(pooled) and days[-1] <= pooled[-1],
+            "cqr_ran_utc": ran, "cache_modified_since": modified}
+
+
+def _print_diagnostics(d):
+    print(f"\nWhere the replay differs from the stored rows:")
+    print(f"  first differing date {d['first_date']}; {d['values_differ']:,} values in {d['rows_differ']:,} rows on "
+          f"{d['days_differ']} days; {d['rows_in_one_only']} rows in only one; {d['issue_times_differ']} issue times")
+    print(f"  largest absolute difference {d['largest_abs_mw']!r} MW")
+    print(f"  pairs that differ: {', '.join(d['pairs_differ']) or 'none'}"
+          + (f"; other levels: {', '.join(d['other_levels_differ'])}" if d["other_levels_differ"] else ""))
+    print(f"  every difference within the days whose pool holds warm-up rows ({d['warm_up_pool_days']}): "
+          f"{'yes' if d['all_within_warm_up_pool_days'] else 'no'}")
+    print(f"  cached input files modified since {d['cqr_ran_utc']}: {', '.join(d['cache_modified_since']) or 'none'}")
+
+
+def _preview(shown, log):
+    """check_stopped_run, unchanged, on what the test would show and log up to the replay's end: report only."""
+    with tempfile.TemporaryDirectory() as tmp:
+        stem = numbered_log(1, Path(tmp))
+        stem.with_suffix(".txt").write_text(shown, encoding="utf-8")
+        pd.DataFrame(log, columns=s2.LOG_COLUMNS).to_csv(stem.with_suffix(".csv"), index=False)
+        return check_stopped_run(1, Path(tmp))[1]
+
+
+def _rehearse(con, log, record, replayed, shown, state):
+    ensure_registered(con, register=False)
+    refuse_drift(con)
+    rec = contest.record(con, CONTEST)
+    stored = dict(con.execute("SELECT model, config FROM contest_runs WHERE contest = ? AND stage = 'validation' "
+                              "ORDER BY created_utc", (CONTEST,)).fetchall())
+    for m, config in stored.items():   # what check_test does with the frozen configs
+        changed = store.config_diff(config, member_config(m))
+        if changed:
+            raise ValueError(f"{m} differs from its validation run in {', '.join(changed)}: the test would refuse it")
+    tried = list(stored)
+    missing = [f for f in TEST_ORDER if not any(family(m) == f for m in tried)]
+    if missing:
+        raise ValueError(f"no validation attempt for {missing}: every family needs one before the freeze")
+    table = attempt_table(con, tried)
+    chosen = [choose(table[table["family"] == f]) for f in TEST_ORDER]
+    name, base = chosen[TEST_ORDER.index("cqr_v1")], chosen[TEST_ORDER.index("qgbm_v1")]
+    if ATTEMPTS[name]["base"] != base:
+        raise ValueError(f"{name}'s base is {ATTEMPTS[name]['base']}, but clarification 9 picks {base}")
+    record["chosen"] = chosen
+    print(f"Rehearsal {record['rehearsal']} of {CONTEST} ({'frozen at ' + rec['frozen_utc'] if rec['frozen_utc'] else 'not frozen'}): "
+          f"registration, code, libraries and all {len(stored)} validated configs match. "
+          f"Clarification 9 picks {', '.join(chosen)}; {name} is built on {base}.\n")
+    state["replay_from"] = len(shown.copy.getvalue())
+    try:
+        replay = replay_cqr(con, name, log)   # the very call _test_run makes
+    except ValueError as err:
+        state["replay_to"] = len(shown.copy.getvalue())   # the test shows no diagnostics: the preview stops here
+        if replayed and str(err).startswith(f"the replay of {name}'s"):
+            record["diagnostics"] = replay_diagnostics(con, name, replayed[-1])
+            _print_diagnostics(record["diagnostics"])
+        raise
+    state["replay_to"] = len(shown.copy.getvalue())
+    record["replayed_rows"] = len(replay.rows)
+
+
+def run_rehearsal():
+    """The test's checks and cqr's exact replay on the validation days, on real data, before the freeze (HANDOVER.md
+    section 3, step 1). Read-only and cache-only, as often as needed; each run keeps a numbered record of what it ran
+    on (code, libraries, cache), every load's dates, data/ before and after, and the stopped-run check's preview."""
+    data = s2.DATA
+    number = _next_rehearsal()
+    stem = rehearsal_stem(number)
+    own = {stem.with_suffix(".csv").name, stem.with_suffix(".txt").name}
+    record = {"rehearsal": number, "contest": CONTEST, "started_utc": datetime.now(timezone.utc).isoformat(),
+              **what_it_ran_on(data), "loads": []}
+    before = data_listing(data)
+    log, replayed, state, shown = [], [], {}, _Shown(sys.stdout)
+    try:
+        with contextlib.redirect_stdout(shown):
+            try:
+                with _patched(_guards(record, replayed)):
+                    con = connect_read_only(s2.DB_PATH)
+                    try:
+                        _rehearse(con, log, record, replayed, shown, state)
+                    finally:
+                        con.close()
+                record["outcome"] = "pass"
+                print(f"\nPASS: the test's checks, and {record['chosen'][-1]}'s replay gives back every stored row.")
+            except BaseException as err:
+                record["outcome"] = f"stopped: {type(err).__name__}: {err}"
+                print(f"\n{record['outcome']}")
+                raise
+    finally:
+        pd.DataFrame(log, columns=s2.LOG_COLUMNS).to_csv(stem.with_suffix(".csv"), index=False)
+        stem.with_suffix(".txt").write_text(shown.copy.getvalue(), encoding="utf-8")
+        after = data_listing(data)
+        changes = [c for c in _listing_changes(before, after) if c not in {f"added {REHEARSAL}_{number}{s}"
+                                                                           for s in (".csv", ".txt")}]
+        record.update(data_before=before, data_after=after, data_changes=changes, own_record=sorted(own),
+                      finished_utc=datetime.now(timezone.utc).isoformat())
+        if changes and record.get("outcome") == "pass":
+            record["outcome"] = "failed: it changed data/ beyond its own record"
+        if "replay_from" in state:
+            text = shown.copy.getvalue()
+            replay_lines = text[state["replay_from"]:state.get("replay_to", len(text))]
+            if record["outcome"] != "pass":   # the test would show why it stopped
+                replay_lines += "\n" + record["outcome"] + "\n"
+            record["preview_unvouched"] = _preview(replay_lines, log)
+        stem.with_suffix(".json").write_text(json.dumps(record, indent=1, default=str), encoding="utf-8")
+        print(f"\nRecord of rehearsal {number}: {stem}.json, .csv and .txt. data/ otherwise "
+              + ("unchanged." if not changes else f"CHANGED: {'; '.join(changes)}"))
+        if "preview_unvouched" in record:
+            print(f"Stopped-run check, preview on the replay's lines: {len(record['preview_unvouched'])} the check "
+                  f"couldn't vouch for" + "".join(f"\n  {line}" for line in record["preview_unvouched"]))
+    if changes:
+        raise ValueError(f"the rehearsal changed data/ beyond its own record: {'; '.join(changes)}")
+    return record
+
+
+def compare_rehearsal(number, data=None, repo=None):
+    """Read-only: every difference in Python, code, libraries and the cached inputs since rehearsal number's record.
+    A change to code the replay runs means rehearsing again."""
+    record = json.loads(rehearsal_stem(number, data).with_suffix(".json").read_text(encoding="utf-8"))
+    now, diffs = what_it_ran_on(data, repo), []
+    if now["python"] != record["python"]:
+        diffs.append(f"python: {record['python']} -> {now['python']}")
+    for part in ("code", "packages", "cache"):
+        old, new = record[part], now[part]
+        diffs += [f"{part}: {k} added" for k in sorted(new.keys() - old.keys())]
+        diffs += [f"{part}: {k} removed" for k in sorted(old.keys() - new.keys())]
+        diffs += [f"{part}: {k} changed" for k in sorted(old.keys() & new.keys()) if old[k] != new[k]]
+    return diffs
+
+
 # --- the score (Spec.md section 6): after the test, as often as needed ---
 
 def run_score():
@@ -870,12 +1220,14 @@ def print_score(tables, verdict, flagged_counts, used):
     print("\n9. Validation attempts used: " + ", ".join(f"{f} {used.get(f, 0)}/{BUDGET[f]}" for f in TEST_ORDER))
 
 
-def main():
-    stages = {"freeze": run_freeze, "test": run_test, "score": run_score}
-    if STAGE in stages:
-        return stages[STAGE]()
-    if STAGE != "validation":
-        raise ValueError(f"STAGE is 'validation', 'freeze', 'test' or 'score', not {STAGE!r}")
+def main(stage=None):
+    """Run a stage: the STAGE line, unless stage names another."""
+    stage = STAGE if stage is None else stage
+    stages = {"rehearsal": run_rehearsal, "freeze": run_freeze, "test": run_test, "score": run_score}
+    if stage in stages:
+        return stages[stage]()
+    if stage != "validation":
+        raise ValueError(f"STAGE is 'validation', 'rehearsal', 'freeze', 'test' or 'score', not {stage!r}")
     log = []
     members = [MEMBER] if isinstance(MEMBER, str) else list(MEMBER)
     s2.DATA.mkdir(parents=True, exist_ok=True)
@@ -908,5 +1260,20 @@ def main():
         print(f"\n{len(log)} log entries in {path}")
 
 
+def cli(args):
+    """python run_contest.py [stage], or python run_contest.py compare N: the argument overrides the STAGE line, so
+    running a stage leaves this file's blob as it is."""
+    if args[:1] == ["compare"]:
+        if len(args) != 2 or not args[1].isdigit():
+            raise SystemExit("usage: python run_contest.py compare N, with N a rehearsal's number")
+        diffs = compare_rehearsal(int(args[1]))
+        print(f"Since rehearsal {args[1]}: " + ("nothing has changed." if not diffs else
+                                                f"{len(diffs)} differences" + "".join(f"\n  {d}" for d in diffs)))
+        return diffs
+    if len(args) > 1:
+        raise SystemExit("usage: python run_contest.py [stage] | compare N")
+    return main(args[0] if args else None)
+
+
 if __name__ == "__main__":
-    main()
+    cli(sys.argv[1:])

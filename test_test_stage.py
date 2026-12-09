@@ -83,9 +83,9 @@ def installed():
     return REAL_DISTRIBUTIONS()
 
 
-def build(root):
+def build(root, freeze=True):
     """Session 2 on November-December 2023, the nine members validated once on December, then the freeze, by
-    clarification 9 (STAGE = "freeze")."""
+    clarification 9 (STAGE = "freeze"). freeze=False stops before it, as the rehearsal finds the contest."""
     with pytest.MonkeyPatch.context() as mp:
         world(mp, root)
         with mp.context() as m:   # Session 2 on its own days; its scores need a year before 2023, so skip them
@@ -95,8 +95,9 @@ def build(root):
         for members in ("v1_point", LADDER, ["qra_v1", "qgbm_v1"], "cqr_v1"):
             mp.setattr(rc, "MEMBER", members)
             rc.main()
-        mp.setattr(rc, "STAGE", "freeze")
-        rc.main()
+        if freeze:
+            mp.setattr(rc, "STAGE", "freeze")
+            rc.main()
         con = contest.connect(rs.DB_PATH)
         try:
             # the marker: Session 2's rows within the validation days now differ from the contest's
@@ -487,7 +488,7 @@ def test_each_member_runs_after_what_it_reads():
 
 def test_an_unknown_stage_is_refused(monkeypatch):
     monkeypatch.setattr(rc, "STAGE", "tset")
-    with pytest.raises(ValueError, match="STAGE is 'validation', 'freeze', 'test' or 'score'"):
+    with pytest.raises(ValueError, match="STAGE is 'validation', 'rehearsal', 'freeze', 'test' or 'score'"):
         rc.main()
 
 
