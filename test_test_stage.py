@@ -85,7 +85,8 @@ def installed():
 
 def build(root, freeze=True):
     """Session 2 on November-December 2023, the nine members validated once on December, then the freeze, by
-    clarification 9 (STAGE = "freeze"). freeze=False stops before it, as the rehearsal finds the contest."""
+    clarification 9 (STAGE = "freeze"). freeze=False stops before it, as a rehearsal before the freeze finds the
+    contest."""
     with pytest.MonkeyPatch.context() as mp:
         world(mp, root)
         with mp.context() as m:   # Session 2 on its own days; its scores need a year before 2023, so skip them
@@ -488,7 +489,7 @@ def test_each_member_runs_after_what_it_reads():
 
 def test_an_unknown_stage_is_refused(monkeypatch):
     monkeypatch.setattr(rc, "STAGE", "tset")
-    with pytest.raises(ValueError, match="STAGE is 'validation', 'rehearsal', 'freeze', 'test' or 'score'"):
+    with pytest.raises(ValueError, match="STAGE is 'validation', 'freeze', 'test' or 'score'"):
         rc.main()
 
 

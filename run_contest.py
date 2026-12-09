@@ -18,9 +18,9 @@ After validation, STAGE moves on, set by hand each time:
 - "test" (step 6), once, from 8 January 2027: every frozen member on the test period, stored in one transaction
   (run_test). A run that stops has shown nothing about the test period; check_stopped_run reads its record.
 - "score": section 6 on the stored test, with clarifications 14 and 15. Read-only, so it can run again (run_score).
-And before the freeze, as often as needed: "rehearsal", the test's checks and cqr's exact replay of the validation
-days on real data, read-only and from the cache only (run_rehearsal). compare_rehearsal lists what has changed
-since a rehearsal's record.
+And as often as needed, before or after the freeze: "rehearsal", the test's checks and cqr's exact replay of the
+validation days on real data, read-only and from the cache only (run_rehearsal). compare_rehearsal lists what has
+changed since a rehearsal's record.
 
 A command-line argument overrides the STAGE line, so running a stage needn't edit this file:
     python run_contest.py rehearsal        python run_contest.py compare 1
@@ -91,7 +91,7 @@ HISTORY_RULE = ("pools before the validation year: Session 2's stored gbm_v1 and
 
 # The test: never part of a member's config, which must stay exactly as it was frozen.
 STAGE = "validation"     # then "freeze", "test" (once, from 8 January 2027, after the audit) and "score": see above.
-                         # "rehearsal" before the freeze. A command-line argument overrides this line
+                         # "rehearsal": before or after the freeze. A command-line argument overrides this line
 SCORE_AFTER_DAYS = 8     # decision 1: the test period is scored from 8 January 2027, a week after it ends
 TEST_ORDER = ("v1_point", "neso_point", "clim", "dressed_naive", "dressed_v1", "dressed_neso",
               "qra_v1", "qgbm_v1", "cqr_v1")   # families, each after the members it reads
@@ -757,7 +757,7 @@ def _test_run(con, log, held):
     print(f"Stored the test period's outturn. The {len(held)} log lines held back until the save are in the log now.")
 
 
-# --- the rehearsal: the test's first steps on real data, before the freeze (Norman, 4 December 2026) ---
+# --- the rehearsal: the test's first steps on real data, before or after the freeze (Norman, 4 December 2026) ---
 #
 # The test's checks in its order, then the very replay_cqr call _test_run makes, and nothing after it. It reads the
 # validation days only, opens the store read-only, refuses every download, and writes nothing but its own numbered
@@ -1024,9 +1024,10 @@ def _rehearse(con, log, record, replayed, shown, state):
 
 
 def run_rehearsal():
-    """The test's checks and cqr's exact replay on the validation days, on real data, before the freeze (HANDOVER.md
-    section 3, step 1). Read-only and cache-only, as often as needed; each run keeps a numbered record of what it ran
-    on (code, libraries, cache), every load's dates, data/ before and after, and the stopped-run check's preview."""
+    """The test's checks and cqr's exact replay on the validation days, on real data, before or after the freeze
+    (HANDOVER.md section 3, step 1). Read-only and cache-only, as often as needed; each run keeps a numbered record of
+    what it ran on (code, libraries, cache), every load's dates, data/ before and after, and the stopped-run check's
+    preview."""
     data = s2.DATA
     number = _next_rehearsal()
     stem = rehearsal_stem(number)
@@ -1227,7 +1228,8 @@ def main(stage=None):
     if stage in stages:
         return stages[stage]()
     if stage != "validation":
-        raise ValueError(f"STAGE is 'validation', 'rehearsal', 'freeze', 'test' or 'score', not {stage!r}")
+        raise ValueError(f"STAGE is 'validation', 'freeze', 'test' or 'score', or 'rehearsal'; "
+                         f"not {stage!r}")
     log = []
     members = [MEMBER] if isinstance(MEMBER, str) else list(MEMBER)
     s2.DATA.mkdir(parents=True, exist_ok=True)

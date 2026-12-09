@@ -1,4 +1,5 @@
-"""The rehearsal, offline: the synthetic contest of test_test_stage.py, validated on December 2023 and not frozen.
+"""The rehearsal, offline: the synthetic contest of test_test_stage.py, validated on December 2023 and rehearsed
+before or after the freeze.
 
 One validated world is built for the file and copied for each test. The rehearsal runs the test's checks and cqr's
 replay of the validation days, reads the store read-only and the cache only, and writes nothing but its record.
@@ -448,6 +449,20 @@ def test_the_command_line_picks_the_stage_or_the_compare(monkeypatch, capsys):
     for bad in (["compare"], ["compare", "x"], ["test", "now"]):
         with pytest.raises(SystemExit):
             rc.cli(bad)
+
+
+@pytest.mark.parametrize("stage", ["rehearsal", "freeze", "test", "score"])
+def test_every_stage_runs_from_the_command_line_without_editing_the_file(monkeypatch, stage):
+    calls = []
+    for s in ("rehearsal", "freeze", "test", "score"):
+        monkeypatch.setattr(rc, f"run_{s}", lambda s=s: calls.append(s))
+    rc.cli([stage])
+    assert calls == [stage] and rc.STAGE == "validation"
+
+
+def test_an_unknown_stage_names_the_rehearsal_too():
+    with pytest.raises(ValueError, match="or 'rehearsal'; not 'tset'"):
+        rc.main("tset")
 
 
 def test_the_read_only_store_refuses_every_write(tmp_path):
