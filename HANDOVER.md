@@ -15,12 +15,20 @@ Written 4 December 2026 for a fresh session. With `CLAUDE.md` (the standing rule
   step 7 code. Earlier: the fingerprint fix and pins `7018eb5`; clarifications 7 to 9
   `5f8ab33`, 10 `32e777b`, 11 and 12 `7c9c798`, 13 `a9ee8cb`; `qra_v1` `cffa416`, `qgbm_v1`
   `b3527eb`, `cqr_v1` `08224e3`.
-- **Tests:** 402 pass on Windows (19.5 minutes locally, 4 December 2026; CI took 4 to 7 minutes a
-  job before step 7's tests, limit 15). `test_rehearsal.py`'s 27 take about 80 s locally, on one
-  synthetic world. Mutation tests: step 7's code 67 of 67 planted bugs caught; the rehearsal's 33 of 33.
+- **Tests:** 407 pass on Windows (22 minutes locally, 9 December 2026; CI took 4 to 7 minutes a
+  job before step 7's tests, limit 15). `test_rehearsal.py`'s 32 take about 80 s locally, on one
+  synthetic world. Mutation tests: step 7's code 67 of 67 planted bugs caught; the rehearsal's 38 of 38.
 - **The rehearsal is built, not yet run** (section 3, step 1; Norman approved its design on 4 December
-  2026, with changes). Next: Norman commits and pushes; once CI passes on both jobs, he gives the
-  go-ahead for the real run. Don't run the freeze yet.
+  2026, with changes). Norman's go-ahead of 9 December was conditional on four code-reading answers.
+  One failed: commit 273c41e had changed an existing assertion (the unknown-stage message in
+  `test_test_stage.py`). So no run. The fix restores step 7's assertion word for word, rewords the
+  refusal so that it still matches, and adds new tests. Next: Norman commits and pushes; once CI
+  passes on both jobs, he gives a fresh go-ahead, so one rehearsal certifies the final code. Don't
+  run the freeze yet.
+- **Changing or removing an existing test, assertion or skip mark, or changing a helper or fixture
+  they use, needs Norman's approval before the commit.** The report quotes the old and new text and
+  says why. Adding tests is always fine. An optional argument whose default keeps the old behaviour
+  counts as no change, if the report says so.
 - **v1_point and Session 2's v1 match bit for bit:** all 17,520 periods of 2025, same issue times,
   largest difference exactly 0.0 MW (read-only query, 4 December 2026). Both are stored at full
   precision: the contest as JSON (`json.dumps` writes each float's shortest exact form), Session 2
@@ -97,7 +105,8 @@ $env:PYTHONIOENCODING = "utf-8"
 
 **What it is:** `run_rehearsal`, stage `rehearsal`. The test's checks in its order, then the very
 `replay_cqr` call `_test_run` makes, on real data. No date gate, nothing after the replay. Before
-the freeze, while every fix is still open: a `run_contest.py` fix, `cqr_v1b`, or a clarification.
+or after the freeze; before it, every fix is still open: a `run_contest.py` fix, `cqr_v1b`, or a
+clarification.
 Norman decided against a separate switch after the freeze: then the test's own first steps are the
 rehearsal, and a stop there shows nothing (16b). A test shows it still runs unchanged after a freeze,
 so it can be repeated if code changes.
@@ -284,10 +293,28 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `QuantileRegressor` | Its default is an L1 penalty of 1.0. `qra` uses `alpha=0`, `solver="highs"` |
 | Local timings | A busy Spyder console slows the suite a lot. Don't read much into one slow run |
 
-- **Open question (Norman, 4 December 2026, for later):** does any test-stage code of ours (windows,
-  grading at τ, the year-end carry) count periods rather than dates? The synthetic world never
-  crosses a clock change, and 2026 has two (29 March, 25 October). 2025's replay crosses its own
-  two (30 March, 26 October) on real data, so the replay is covered; the 2026 leg isn't.
+- **Clock changes (answered by reading code, 9 December 2026):** nothing that selects history or a
+  window counts periods. 2026 has two clock changes (29 March, 25 October) and the synthetic world
+  crosses neither, so this was checked by reading:
+  - Windows by date: `ladder.window`, `qra.window`, `cqr.window` (D−57 or D−366 to D−2).
+  - Grading by publish time: `publish_time <= τ`, and ACI's graded day is `day − 2 days`.
+  - History in `points` and `_test_points` by date ranges; the year-end carry in `cqr_test` is
+    checked as consecutive dates.
+  - Monthly refits by calendar month (`to_period("M")`); v1's training rows by `pit.trainable`.
+  - Each day's rows: `groupby("settlement_date")`, whatever their number (46, 48 or 50).
+  - Matching by local clock time, `tod` from `gbtime.sp_grid`:
+    - the dressing pools (`tod` ±2, wrapping mod 48)
+    - `clim`'s pool
+    - `qra`'s 4-hour blocks (`tod // 8`)
+    - the naive and v1's lags (`naive.shift_local`, D−7 with D−14 where the clock time didn't exist)
+  - Counts of periods appear only as tallies the spec defines: the pools' minimums (100 errors,
+    100 scores, 10 values), ACI's err\_t (a share of the day's graded periods), and coverage shares.
+  - **For later, the score's breakdowns:**
+    - Daily CRPS averages over the day's 46, 48 or 50 periods, as section 3 defines.
+    - Month coverage (clarification 14) sums hits and periods over the month's days, so a 50-period
+      day weighs 50/48.
+    - The half-hour breakdown is by `tod` (`calibration.calendar_keys`). On 25 October, `tod` 2 and 3
+      hold two periods each; on 29 March they hold none.
 - `run_contest.py` has CRLF line endings; keep each file's own. Line endings don't affect the
   locks: `store.blob_id` reads CRLF as LF, as git does.
 - The synthetic world in `test_test_stage.py` validates on December 2023 and tests on 1 to 14
@@ -357,5 +384,5 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `run_session2.py` | Session 2's runner; `config_for` defines v1 (read by `member_config`, never change) |
 | `audit_test_period.py` | Read-only audit: has anything on this machine touched 2026? |
 | `test_test_stage.py` | The freeze, test, stopped-run check and score on a synthetic contest |
-| `test_rehearsal.py` | The rehearsal and the compare, on the same synthetic contest validated and not frozen |
+| `test_rehearsal.py` | The rehearsal and the compare, on the same synthetic contest, validated and rehearsed before or after the freeze |
 | `test_outcome.py`, `test_support.py`, `test_calibration.py`, `test_contest.py`, `test_run_contest.py` | Unit tests for the protocol code |
