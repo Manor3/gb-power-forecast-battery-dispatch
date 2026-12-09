@@ -15,10 +15,16 @@ Written 4 December 2026 for a fresh session. With `CLAUDE.md` (the standing rule
   step 7 code. Earlier: the fingerprint fix and pins `7018eb5`; clarifications 7 to 9
   `5f8ab33`, 10 `32e777b`, 11 and 12 `7c9c798`, 13 `a9ee8cb`; `qra_v1` `cffa416`, `qgbm_v1`
   `b3527eb`, `cqr_v1` `08224e3`.
-- **Tests:** 375 pass on Windows (17 minutes locally with a Spyder console busy alongside; CI took
-  4 to 7 minutes a job before step 7's tests, limit 15). Mutation tests on the step 7 code: 67 of
-  67 planted bugs caught.
-- **Next:** the rehearsal (section 3, step 1). Norman has said: don't run the freeze yet.
+- **Tests:** 402 pass on Windows (19.5 minutes locally, 4 December 2026; CI took 4 to 7 minutes a
+  job before step 7's tests, limit 15). `test_rehearsal.py`'s 27 take about 80 s locally, on one
+  synthetic world. Mutation tests: step 7's code 67 of 67 planted bugs caught; the rehearsal's 33 of 33.
+- **The rehearsal is built, not yet run** (section 3, step 1; Norman approved its design on 4 December
+  2026, with changes). Next: Norman commits and pushes; once CI passes on both jobs, he gives the
+  go-ahead for the real run. Don't run the freeze yet.
+- **v1_point and Session 2's v1 match bit for bit:** all 17,520 periods of 2025, same issue times,
+  largest difference exactly 0.0 MW (read-only query, 4 December 2026). Both are stored at full
+  precision: the contest as JSON (`json.dumps` writes each float's shortest exact form), Session 2
+  as SQLite REAL (8-byte doubles). So v1's LightGBM refits reproduce exactly on this machine.
 
 ### The validation results (2025)
 
@@ -71,58 +77,92 @@ the save. The members still use 2026's graded errors to forecast, as on validati
 
 ## 3. The remaining steps, in order
 
-Every step that touches real data needs Norman's go-ahead first (`CLAUDE.md`, rule 7). Run
+Every step that touches real data needs Norman's go-ahead first (`CLAUDE.md`, rule 8). Run
 everything from the repo root.
 
-**Running a stage.** Each step below is a `STAGE` in `run_contest.py`, line 79.
-- **In Spyder:** open `run_contest.py`, set the line to `STAGE = "freeze"` (for example), save,
-  and press F5. Afterwards, set it back to `STAGE = "validation"`.
+**Running a stage.** Each step below is a stage of `run_contest.py`. Name it on the command line:
+the argument overrides the `STAGE` line, so the file (and its blob in the rehearsal's record)
+stays as it is.
 - **In PowerShell, from the repo root:**
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
-& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py freeze
 ```
 
-### Step 1. The rehearsal (to build next; Norman asked for it on 4 December 2026)
+- **In Spyder:** in the console, at the repo root, `runfile('run_contest.py', args='freeze')`.
+  Editing the `STAGE` line and pressing F5 still works, but it changes the file.
 
-**What Norman asked for:** a stage that runs the test's checks up to and including the exact
-`cqr_v1` replay of 2025, on real data. It has no date gate, reads no 2026 data and stores nothing.
-If it fails, there's still time to fix things under clarification 12, before the freeze.
+### Step 1. The rehearsal (built 4 December 2026; not yet run)
 
-**Suggested build (propose it to Norman before writing code):**
-- **The switch:** a new `STAGE = "rehearsal"` in `run_contest.py`. That file isn't locked, but
-  don't change anything `member_config()` reads.
-- **The test's checks, in its order:** `ensure_registered(con, register=False)`, then
-  `refuse_drift(con)`.
-- **Checks that need a freeze, replaced:**
-  - `frozen_members` and `contest.check_test` refuse an unfrozen contest. Instead, check each
-    validated member's stored config against `member_config(name)` with
-    `store.config_diff(...) == []`.
-  - Take the nine members clarification 9 would pick (`attempt_table` and `choose`: 2025 data
-    only), and check that `cqr_v1`'s base is the chosen `qgbm` member.
-- **The replay:** call `replay_cqr(con, "cqr_v1", log)` exactly as `_test_run` does. Print its
-  result, and log to its own file, such as `data/log_contest_rehearsal.csv`.
-- **Skip only** `check_scoring_date` (the date gate), and everything after the replay.
-- **Tests on synthetic data, before any real run:**
-  - It stores nothing: compare the store's tables and the contest record before and after.
-  - It reads no 2026 data: spy on `loaders.load_indo`, `load_ndf` and `load_weather` and on the
-    fetchers. Nothing may end after 2025-12-31, except weather interpolating into 1 January 2026
-    from the cached `data/weather/reanalysis_2026-01.csv` and `forecast_2026-01.csv`. That is
-    what validation did, and the audit expects those two files.
-  - A replay that differs stops with the same message as the test.
-  - Mutation-test it (`CLAUDE.md`).
-- **Real run:** check that those two weather files exist first, so nothing is fetched. Expect it
-  to take a while: the replay backtests `qgbm_v1` from 2024-11-05 as its warm-up.
-- **If it fails:**
-  - A bug in unlocked code (`run_contest.py`): fix it with a test, then rehearse again.
-  - A bug in locked code (`cqr.py`, `qgbm.py` and the other locked modules): it can't be edited.
-    Clarification 12 allows `cqr_v1b` (budget 2 of 3 left) only for a named bug shown by a failing
-    test. Draft that with Norman.
+**What it is:** `run_rehearsal`, stage `rehearsal`. The test's checks in its order, then the very
+`replay_cqr` call `_test_run` makes, on real data. No date gate, nothing after the replay. Before
+the freeze, while every fix is still open: a `run_contest.py` fix, `cqr_v1b`, or a clarification.
+Norman decided against a separate switch after the freeze: then the test's own first steps are the
+rehearsal, and a stop there shows nothing (16b). A test shows it still runs unchanged after a freeze,
+so it can be repeated if code changes.
+
+**What it runs, in order:**
+1. `ensure_registered(con, register=False)`, then `refuse_drift(con)`.
+2. Every validated member's stored config against `member_config(name)`: `store.config_diff == []`
+   (what `check_test` does with frozen configs).
+3. Clarification 9's pick (`attempt_table`, `choose`; 2025 only), and `cqr_v1`'s base is the pick.
+4. `replay_cqr(con, name, log)`. `_test_run` and `replay_cqr` are unchanged.
+
+**Its guards, all inside try/finally and put back however it ends:**
+- The store opened read-only (`connect_read_only`, SQLite `mode=ro`).
+- Cache only: `elexon.fetch_indo`, `fetch_ndf_vintages` and `weather.fetch_sites` refuse where
+  `loaders` looks them up, and `requests.Session.request` refuses under any other binding. The
+  refusal is `CacheOnly`, a `RuntimeError`: `load_ndf` would swallow a `ValueError` or requests error.
+
+**Its record, numbered and never overwritten:** `data/log_contest_rehearsal_N.csv` (log), `.txt`
+(console) and `.json`, apart from the test runs' numbering. The `.json` holds:
+- the git blob ID of every repo `.py` file, installed versions of every pinned library, and Python
+- a SHA-256 of every cached input file (`indo/`, `ndf/`, `weather/`); a month of the test period
+  (the two 2026-01 weather files) is listed by size and time only, never opened
+- every load's date range
+- `data/` listed before and after: anything but its own `.csv` and `.txt` fails it
+- clarification 9's pick, the outcome, and on a mismatch the diagnostics below
+- `check_stopped_run`'s preview on the replay's lines: report only
+
+**How to run it (after Norman's go-ahead):** no other heavy work on the machine. Check that
+`data/weather/reanalysis_2026-01.csv` and `forecast_2026-01.csv` exist (listing only). Then:
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py rehearsal
+```
+
+It takes a while: the replay backtests `qgbm_v1` on November and December 2024 first.
+
+**If it fails, three routes:**
+- A bug in unlocked code (`run_contest.py`): fix it with a test, then rehearse again.
+- A bug in locked code (`cqr.py`, `qgbm.py`, the other locked modules): `cqr_v1b` under
+  clarification 12 (budget 2 of 3 left), only for a named bug shown by a failing test. Draft it with Norman.
+- **A mismatch with no bug to fix:** for example, the warm-up's LightGBM refits not reproducing bit
+  for bit, a cache file changed since validation, or an environment difference. Neither route above
+  applies: there's nothing in `run_contest.py` to fix, `cqr_v1b` needs a named bug, and clarification
+  7 bars a new `qgbm` attempt or a changed warm-up. **Stop, don't freeze**, and bring Norman the
+  diagnostics and a drafted clarification.
+
+**The diagnostics on any mismatch** (printed, and in the `.json`):
+- the first differing date
+- how many values, rows and days differ
+- the largest absolute difference
+- which (u, 1−u) pairs differ
+- whether every difference falls in 1 January to 26 February 2025, the days whose pool still holds warm-up rows
+- every cached input file modified since `cqr_v1` ran
+
+**Locks, honestly:** `refuse_drift` covers each member's locked modules and pinned libraries.
+It does not cover `run_contest.py`, `contest.py`, `store.py` or the data cache, which aren't locked.
+That is what `compare_rehearsal` is for (step 3).
+
+**The stopped-run preview:** if it prompts a change to `check_stopped_run`, vouch for lines by date or
+phase (the 2025 replay), never by line type: the same α line in a stopped test run could be about 2026.
 
 ### Step 2. The freeze (after the rehearsal passes, with Norman's go-ahead)
 
-- **Run:** `STAGE = "freeze"`.
+- **Run:** `run_contest.py freeze` (see "Running a stage").
 - **What it does (`run_freeze`):**
   1. Refuses if already frozen, or if a family has no attempt.
   2. Prints clarification 9's table: 2025 CRPS, gate, worst miss.
@@ -133,6 +173,16 @@ If it fails, there's still time to fix things under clarification 12, before the
 - Keep the console output for the writeup.
 
 ### Step 3. The audit (from 8 January 2027, just before the test)
+
+**First, the compare (read-only; Norman runs it):** every difference in code, libraries, Python and
+the cache since the passing rehearsal N. Any change to code the replay runs means rehearsing again.
+
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py compare N
+```
+
+**Then the audit:**
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
@@ -148,7 +198,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 ### Step 4. The test (once, from 8 January 2027, after the audit)
 
-**Run:** `STAGE = "test"` (`run_test`). In order:
+**Run:** `run_contest.py test` (`run_test`). In order:
 1. **Checks before any work:**
    - It refuses before 8 January 2027.
    - It checks drift, every frozen config (`contest.check_test`), and `cqr_v1`'s base.
@@ -175,7 +225,7 @@ rc.check_stopped_run(1)   # (why it stopped, the lines it can't vouch for): read
 
 ### Step 5. The score (after the test; read-only, can run again)
 
-`STAGE = "score"` (`run_score`). It prints, in order:
+`run_contest.py score` (`run_score`). It prints, in order:
 - the primary test and its verdict
 - the headline per member and the gate
 - secondary comparisons and the point references
@@ -205,6 +255,8 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | Frozen once, with clarification 7's base check first | `run_freeze`, `contest.freeze` |
 | Test: date gate, frozen configs, never scored before | `check_scoring_date`, `contest.check_test` |
 | cqr's 2025 replay must match exactly before any 2026 data | `replay_cqr` |
+| The rehearsal: read-only store, cache only, writes only its record, guards put back | `run_rehearsal`, `connect_read_only`, `_guards`, `_patched` |
+| What has changed since a rehearsal (code, libraries, cache; not locked otherwise) | `compare_rehearsal` |
 | Everything saved in one transaction, or nothing | `contest.save_test` |
 | Nothing about 2026 shown before the save; numbered records; stopped-run check | `hold_back`, `numbered_log`, `check_stopped_run` (clarification 16b) |
 | The score changes nothing stored | `run_score` (a test compares the store before and after) |
@@ -232,6 +284,10 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `QuantileRegressor` | Its default is an L1 penalty of 1.0. `qra` uses `alpha=0`, `solver="highs"` |
 | Local timings | A busy Spyder console slows the suite a lot. Don't read much into one slow run |
 
+- **Open question (Norman, 4 December 2026, for later):** does any test-stage code of ours (windows,
+  grading at τ, the year-end carry) count periods rather than dates? The synthetic world never
+  crosses a clock change, and 2026 has two (29 March, 25 October). 2025's replay crosses its own
+  two (30 March, 26 October) on real data, so the replay is covered; the 2026 leg isn't.
 - `run_contest.py` has CRLF line endings; keep each file's own. Line endings don't affect the
   locks: `store.blob_id` reads CRLF as LF, as git does.
 - The synthetic world in `test_test_stage.py` validates on December 2023 and tests on 1 to 14
@@ -253,6 +309,7 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
   - It still ended 8 MW behind plain dressing.
   - It passed both overall checks and failed 6 of 24 month checks.
   - ACI ended 2025 below nominal α at every pair (0.084 at 90%).
+- **List every rehearsal record**, pass or fail, with its outcome (`data/log_contest_rehearsal_N.*`).
 - **The kill rule's test:** an overconfident contestant beat the null by 95 MW with 57% coverage
   at 90%. Only the gate stopped it.
 - **Dressing:** both dressed members landed within 1 MW of a calibrated Gaussian's 0.741 × MAE.
@@ -294,10 +351,11 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `ladder.py` | The five benchmarks' rules (locked) |
 | `qra.py`, `qgbm.py`, `cqr.py`, `rearrange.py` | The three contestants and the quantile sort (locked) |
 | `loaders.py`, `backtest.py`, `gbm.py`, `gbtime.py`, `pit.py`, `naive.py`, `elexon.py`, `weather.py` | Session 2's data and v1 (locked) |
-| `run_contest.py` | The runner. `STAGE`: validation, freeze, test, score (rehearsal to come). `MEMBER` for validation. `check_stopped_run` |
+| `run_contest.py` | The runner. Stages: validation, rehearsal, freeze, test, score (command-line argument or `STAGE`). `MEMBER` for validation. `check_stopped_run`, `compare_rehearsal` |
 | `outcome.py` | The score's tables: primary test and verdict, gates, secondary, point references, where it breaks, month counts, reliability, PIT |
 | `support.py` | The support check (clarification 15) |
 | `run_session2.py` | Session 2's runner; `config_for` defines v1 (read by `member_config`, never change) |
 | `audit_test_period.py` | Read-only audit: has anything on this machine touched 2026? |
 | `test_test_stage.py` | The freeze, test, stopped-run check and score on a synthetic contest |
+| `test_rehearsal.py` | The rehearsal and the compare, on the same synthetic contest validated and not frozen |
 | `test_outcome.py`, `test_support.py`, `test_calibration.py`, `test_contest.py`, `test_run_contest.py` | Unit tests for the protocol code |
