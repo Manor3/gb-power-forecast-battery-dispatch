@@ -1,7 +1,8 @@
 # Handover: the probabilistic day-ahead demand module
 
-Written 4 December 2026 for a fresh session. With `CLAUDE.md` (the standing rules) and `Spec.md`
-(the pre-registration), this file is all you need. Read all three before doing anything.
+Written 4 December 2026 for a fresh session; updated 9 December 2026 after rehearsal 1. With
+`CLAUDE.md` (the standing rules) and `Spec.md` (the pre-registration), this file is all you need.
+Read all three before doing anything.
 
 ## 1. Where things stand
 
@@ -10,21 +11,25 @@ Written 4 December 2026 for a fresh session. With `CLAUDE.md` (the standing rule
   from 8 January 2027.
 - **Validation is done:** nine members, one attempt each. Nothing is frozen yet.
 - **All code for the freeze, the test and the score is built** and tested on synthetic data
-  (step 7, 3 and 4 December 2026). Nothing has run on real data since `cqr_v1`.
-- **Last commits:** in this order, `Spec.md` (clarifications 14 to 16), this file, then the
-  step 7 code. Earlier: the fingerprint fix and pins `7018eb5`; clarifications 7 to 9
+  (step 7, 3 and 4 December 2026). Since `cqr_v1`, the only stage run on real data is rehearsal 1.
+  Read-only queries on 2025 data, each disclosed: the v1 precision check, the crossing check on
+  `cqr_v1`'s and `qgbm_v1`'s logs, and clarification 9's table.
+- **Last commits:** the rehearsal, `1ac9ec3` and `273c41e` (built), then `553b66d` and `9dc791a`
+  (step 7's assertion restored; before or after the freeze). Step 7: `0e2c9b6` (clarifications 14
+  to 16), `d7d8673`, `14eb5c7`. Earlier: the fingerprint fix and pins `7018eb5`; clarifications 7 to 9
   `5f8ab33`, 10 `32e777b`, 11 and 12 `7c9c798`, 13 `a9ee8cb`; `qra_v1` `cffa416`, `qgbm_v1`
   `b3527eb`, `cqr_v1` `08224e3`.
-- **Tests:** 407 pass on Windows (22 minutes locally, 9 December 2026; CI took 4 to 7 minutes a
-  job before step 7's tests, limit 15). `test_rehearsal.py`'s 32 take about 80 s locally, on one
-  synthetic world. Mutation tests: step 7's code 67 of 67 planted bugs caught; the rehearsal's 38 of 38.
-- **The rehearsal is built, not yet run** (section 3, step 1; Norman approved its design on 4 December
-  2026, with changes). Norman's go-ahead of 9 December was conditional on four code-reading answers.
-  One failed: commit 273c41e had changed an existing assertion (the unknown-stage message in
-  `test_test_stage.py`). So no run. The fix restores step 7's assertion word for word, rewords the
-  refusal so that it still matches, and adds new tests. Next: Norman commits and pushes; once CI
-  passes on both jobs, he gives a fresh go-ahead, so one rehearsal certifies the final code. Don't
-  run the freeze yet.
+- **Tests:** 407 pass. The full suite takes 16 minutes locally with nothing else running (15:58,
+  9 December 2026). CI on `9dc791a`: Ubuntu 6 min 4 s, Windows 11 min 8 s, limit 15 a job; keep the
+  slower under about 13. `test_rehearsal.py`'s 32 take about 80 s locally, on one synthetic world.
+  Mutation tests: step 7's code 67 of 67 planted bugs caught; the rehearsal's 38 of 38. This is the
+  count `CLAUDE.md` points to: update it here.
+- **Rehearsal 1 passed** (9 December 2026, on pushed `9dc791a`, CI green on both jobs; section 3,
+  step 1). Every check the test makes before its replay passes, and `cqr_v1`'s replay gives back all
+  17,520 stored rows exactly. `compare 1` straight after: nothing has changed. Next: the freeze
+  (step 2), only with Norman's go-ahead.
+  - An earlier go-ahead (9 December) didn't run: commit `273c41e` had changed an existing assertion.
+    `9dc791a` restored it word for word.
 - **Changing or removing an existing test, assertion or skip mark, or changing a helper or fixture
   they use, needs Norman's approval before the commit.** The report quotes the old and new text and
   says why. Adding tests is always fine. An optional argument whose default keeps the old behaviour
@@ -99,17 +104,56 @@ $env:PYTHONIOENCODING = "utf-8"
 ```
 
 - **In Spyder:** in the console, at the repo root, `runfile('run_contest.py', args='freeze')`.
-  Editing the `STAGE` line and pressing F5 still works, but it changes the file.
+- **Leave the `STAGE` line at `"validation"`.** Editing it and pressing F5 still runs the stage, but
+  it changes `run_contest.py`'s blob: `compare 1` would then report a change, and the rehearsal
+  would have to run again.
+- **From now until the test, run nothing that could fetch or refresh the cache,** such as
+  `run_session2.py` or other scripts from earlier sessions: run today, they could pull 2026 data.
+  Until the test, the only real-data commands are the freeze, compare, the audit, and a rehearsal
+  if code changes, each with Norman's go-ahead.
 
-### Step 1. The rehearsal (built 4 December 2026; not yet run)
+### Step 1. The rehearsal (rehearsal 1 passed, 9 December 2026)
 
 **What it is:** `run_rehearsal`, stage `rehearsal`. The test's checks in its order, then the very
 `replay_cqr` call `_test_run` makes, on real data. No date gate, nothing after the replay. Before
 or after the freeze; before it, every fix is still open: a `run_contest.py` fix, `cqr_v1b`, or a
-clarification.
-Norman decided against a separate switch after the freeze: then the test's own first steps are the
-rehearsal, and a stop there shows nothing (16b). A test shows it still runs unchanged after a freeze,
-so it can be repeated if code changes.
+clarification. Norman decided against a separate switch after the freeze: then the test's own
+first steps are the rehearsal, and a stop there shows nothing (16b). A test shows it still runs
+unchanged after a freeze, so it can be repeated if code changes.
+
+**Rehearsal 1's result (9 December 2026, on pushed `9dc791a`):**
+
+| What | Result |
+|---|---|
+| Outcome | **pass**: registration, code, libraries and all 9 validated configs match; clarification 9 picks all nine, and `cqr_v1` is built on `qgbm_v1` |
+| The replay | all 17,520 stored rows given back exactly; the warm-up pool was 2,928 rows (1 November to 31 December 2024) |
+| Its log | byte for byte `cqr_v1`'s validation log (21 lines; the warm-up's 100.00% crossed rows included) |
+| Loads (record) | INDO 2021-12-01 to 2025-12-31; reanalysis weather 2021-12-01 to 2024-12-31; forecast weather 2024-11-01 to 2024-12-31; no NDF load |
+| 2026 | nothing read: the weather loads end in 2024, so they open months up to January 2025 only; the two 2026-01 weather files are listed by size and time |
+| `data/` | unchanged but for its own `log_contest_rehearsal_1.csv`, `.txt` and `.json` |
+| Stopped-run preview | 0 lines it couldn't vouch for |
+| Time | 2 min 28 s on the clock (the record's own start to finish: 2 min 25 s) |
+| `compare 1`, straight after | "nothing has changed" (3 s) |
+
+Clarification 9's table (2025), from the same `attempt_table` and `choose` on a read-only
+connection after the run (the rehearsal prints only the pick). One attempt per family, so each
+family's only attempt is picked:
+
+| Member | CRPS (MW) | Gate |
+|---|---|---|
+| `v1_point` | 1,049.3 | n/a (a point forecast) |
+| `neso_point` | 701.0 | n/a (a point forecast) |
+| `clim` | 1,819.5 | fails, worst miss 28.4 points |
+| `dressed_naive` | 1,663.9 | fails, worst miss 16.7 points |
+| `dressed_v1` | 778.4 | fails, worst miss 14.7 points |
+| `dressed_neso` | 518.6 | fails, worst miss 4.2 points |
+| `qra_v1` | 788.6 | fails, worst miss 15.2 points |
+| `qgbm_v1` | 818.8 | fails, worst miss 25.2 points |
+| `cqr_v1` | 786.4 | fails, worst miss 5.1 points |
+
+**Rehearse again** (with Norman's go-ahead) if any repo `.py` file, library, Python or cache file
+changes before the test: `compare 1` shows it. Committing `HANDOVER.md` or `CLAUDE.md` changes
+nothing the record holds.
 
 **What it runs, in order:**
 1. `ensure_registered(con, register=False)`, then `refuse_drift(con)`.
@@ -142,7 +186,8 @@ $env:PYTHONIOENCODING = "utf-8"
 & "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py rehearsal
 ```
 
-It takes a while: the replay backtests `qgbm_v1` on November and December 2024 first.
+It takes about 2.5 minutes (rehearsal 1); most of it is the replay backtesting `qgbm_v1` on
+November and December 2024. Each run takes the next number; a stopped one keeps its record too.
 
 **If it fails, three routes:**
 - A bug in unlocked code (`run_contest.py`): fix it with a test, then rehearse again.
@@ -169,7 +214,7 @@ That is what `compare_rehearsal` is for (step 3).
 **The stopped-run preview:** if it prompts a change to `check_stopped_run`, vouch for lines by date or
 phase (the 2025 replay), never by line type: the same α line in a stopped test run could be about 2026.
 
-### Step 2. The freeze (after the rehearsal passes, with Norman's go-ahead)
+### Step 2. The freeze (next: rehearsal 1 passed; only with Norman's go-ahead)
 
 - **Run:** `run_contest.py freeze` (see "Running a stage").
 - **What it does (`run_freeze`):**
@@ -177,18 +222,20 @@ phase (the 2025 replay), never by line type: the same α line in a stopped test 
   2. Prints clarification 9's table: 2025 CRPS, gate, worst miss.
   3. Checks clarification 7 (`cqr_v1` is built on the chosen `qgbm` attempt) before freezing anything.
   4. Freezes the nine, and writes `data/results/demand_q1_freeze.csv`.
-- **Expect:** each family has one attempt, so it freezes exactly the nine in section 1's table.
+- **Expect:** each family has one attempt, so it freezes exactly the nine in section 1's table, and
+  its printed table matches rehearsal 1's (step 1).
 - **After it:** no validation attempt can run, ever.
 - Keep the console output for the writeup.
 
 ### Step 3. The audit (from 8 January 2027, just before the test)
 
 **First, the compare (read-only; Norman runs it):** every difference in code, libraries, Python and
-the cache since the passing rehearsal N. Any change to code the replay runs means rehearsing again.
+the cache since rehearsal 1 (or a later passing rehearsal: use its number). Any change to code the
+replay runs means rehearsing again.
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
-& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py compare N
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py compare 1
 ```
 
 **Then the audit:**
@@ -291,7 +338,7 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | Edit scripts failed to match their targets | Claude Code's Bash tool turns `\\` into `\`, even in quoted heredocs. Put scripts with backslashes in files |
 | `common-support`'s `support_radius` | It counts each point as its own first neighbour: k = 11 gives the 10th other row (clarification 15) |
 | `QuantileRegressor` | Its default is an L1 penalty of 1.0. `qra` uses `alpha=0`, `solver="highs"` |
-| Local timings | A busy Spyder console slows the suite a lot. Don't read much into one slow run |
+| Local timings | A busy machine slows the suite a lot: 407 tests took 22 minutes under load and 16 with nothing else running (9 December 2026). Don't read much into one slow run |
 
 - **Clock changes (answered by reading code, 9 December 2026):** nothing that selects history or a
   window counts periods. 2026 has two clock changes (29 March, 25 October) and the synthetic world
@@ -337,6 +384,13 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
   - It passed both overall checks and failed 6 of 24 month checks.
   - ACI ended 2025 below nominal α at every pair (0.084 at 90%).
 - **List every rehearsal record**, pass or fail, with its outcome (`data/log_contest_rehearsal_N.*`).
+  - Rehearsal 1, 9 December 2026, on `9dc791a`: pass. All 17,520 rows replayed exactly; nothing
+    read from 2026; `data/` unchanged but for its record; `compare 1` after it: nothing changed.
+  - Read-only queries on 2025 data, each disclosed:
+    - the v1 precision check (4 December 2026): `v1_point` against Session 2's v1, largest
+      difference 0.0 MW
+    - the crossing check on `cqr_v1`'s and `qgbm_v1`'s logs (9 December 2026)
+    - clarification 9's table (9 December 2026, after rehearsal 1)
 - **The kill rule's test:** an overconfident contestant beat the null by 95 MW with 57% coverage
   at 90%. Only the gate stopped it.
 - **Dressing:** both dressed members landed within 1 MW of a calibrated Gaussian's 0.741 × MAE.

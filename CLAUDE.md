@@ -52,8 +52,8 @@ done, what's next (with exact commands), and what has already bitten us.
   `!{sys.executable} -m pytest -q` from the repo root.
 - Run scripts from the repo root: `data/` (cache and `session2.db`, gitignored) is relative.
   Set `PYTHONIOENCODING=utf-8` when saving output to a file (τ and α break cp1252).
-- The full suite must pass before every commit (375 tests on 4 December 2026, about 17 minutes
-  locally). CI runs on Ubuntu *and* Windows with a 15-minute limit per job, so never assert
+- The full suite must pass before every commit (its current count and time: `HANDOVER.md`
+  section 1). CI runs on Ubuntu *and* Windows with a 15-minute limit per job, so never assert
   platform-dependent behaviour.
 - Protocol code gets a mutation test: plant plausible bugs one at a time and check a test fails
   for each. Run each mutant in a fresh copy of the `.py` files with `PYTHONDONTWRITEBYTECODE=1`:
