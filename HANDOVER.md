@@ -9,16 +9,19 @@ Read all three before doing anything.
 - **The contest `demand_q1`** is registered in `data/session2.db` (gitignored). It has 19
   levels (0.05 to 0.95), validates on 2025, and tests on 2026-01-01 to 2026-12-31, scored once,
   from 8 January 2027.
-- **Validation is done:** nine members, one attempt each. Nothing is frozen yet.
+- **Validation is done:** nine members, one attempt each. **Frozen** on 9 December 2026 at
+  18:40:10 UTC: all nine (section 3, step 2).
 - **All code for the freeze, the test and the score is built** and tested on synthetic data
-  (step 7, 3 and 4 December 2026). Since `cqr_v1`, the only stage run on real data is rehearsal 1.
-  Read-only queries on 2025 data, each disclosed: the v1 precision check, the crossing check on
-  `cqr_v1`'s and `qgbm_v1`'s logs, and clarification 9's table.
+  (step 7, 3 and 4 December 2026). Since `cqr_v1`, the only stages run on real data are rehearsal 1
+  and the freeze. Read-only queries on 2025 data, each disclosed: the v1 precision check, the
+  crossing check on `cqr_v1`'s and `qgbm_v1`'s logs, and clarification 9's table. After the freeze,
+  read-only: its timestamp, members and configs from the store, and its CSV, hashed and checked
+  against its printed table.
 - **Last commits:** the rehearsal, `1ac9ec3` and `273c41e` (built), then `553b66d` and `9dc791a`
-  (step 7's assertion restored; before or after the freeze). Step 7: `0e2c9b6` (clarifications 14
-  to 16), `d7d8673`, `14eb5c7`. Earlier: the fingerprint fix and pins `7018eb5`; clarifications 7 to 9
-  `5f8ab33`, 10 `32e777b`, 11 and 12 `7c9c798`, 13 `a9ee8cb`; `qra_v1` `cffa416`, `qgbm_v1`
-  `b3527eb`, `cqr_v1` `08224e3`.
+  (step 7's assertion restored; before or after the freeze), and `933ce64` (rehearsal 1 passed).
+  Step 7: `0e2c9b6` (clarifications 14 to 16), `d7d8673`, `14eb5c7`. Earlier: the fingerprint fix
+  and pins `7018eb5`; clarifications 7 to 9 `5f8ab33`, 10 `32e777b`, 11 and 12 `7c9c798`, 13
+  `a9ee8cb`; `qra_v1` `cffa416`, `qgbm_v1` `b3527eb`, `cqr_v1` `08224e3`.
 - **Tests:** 407 pass. The full suite takes 16 minutes locally with nothing else running (15:58,
   9 December 2026). CI on `9dc791a`: Ubuntu 6 min 4 s, Windows 11 min 8 s, limit 15 a job; keep the
   slower under about 13. `test_rehearsal.py`'s 32 take about 80 s locally, on one synthetic world.
@@ -26,10 +29,16 @@ Read all three before doing anything.
   count `CLAUDE.md` points to: update it here.
 - **Rehearsal 1 passed** (9 December 2026, on pushed `9dc791a`, CI green on both jobs; section 3,
   step 1). Every check the test makes before its replay passes, and `cqr_v1`'s replay gives back all
-  17,520 stored rows exactly. `compare 1` straight after: nothing has changed. Next: the freeze
-  (step 2), only with Norman's go-ahead.
+  17,520 stored rows exactly. `compare 1` straight after: nothing has changed.
   - An earlier go-ahead (9 December) didn't run: commit `273c41e` had changed an existing assertion.
     `9dc791a` restored it word for word.
+- **The freeze is done** (9 December 2026, with Norman's go-ahead; section 3, step 2). Frozen at
+  `2026-12-09T18:40:10+00:00`: all nine members, each with its validation config. Its table,
+  `data/results/demand_q1_freeze.csv`, has SHA-256
+  `8fffc8f4baf411f137f96558cb6a083d2a86573cf1ccd4a2968dfac9400fb231`. `compare 1` before and
+  after: nothing has changed. This file's commit gives the freeze a public timestamp, as `Spec.md`'s
+  did for the pre-registration; the CSV itself sits in gitignored `data/`. Next: the audit and the
+  test, from 8 January 2027 (steps 3 and 4), each only with Norman's go-ahead.
 - **Changing or removing an existing test, assertion or skip mark, or changing a helper or fixture
   they use, needs Norman's approval before the commit.** The report quotes the old and new text and
   says why. Adding tests is always fine. An optional argument whose default keeps the old behaviour
@@ -93,24 +102,24 @@ the save. The members still use 2026's graded errors to forecast, as on validati
 Every step that touches real data needs Norman's go-ahead first (`CLAUDE.md`, rule 8). Run
 everything from the repo root.
 
-**Running a stage.** Each step below is a stage of `run_contest.py`. Name it on the command line:
-the argument overrides the `STAGE` line, so the file (and its blob in the rehearsal's record)
-stays as it is.
-- **In PowerShell, from the repo root:**
+**Running a stage.** Each step below is a stage of `run_contest.py`, or its compare. Name it on the
+command line: the argument overrides the `STAGE` line, so the file (and its blob in the
+rehearsal's record) stays as it is.
+- **In PowerShell, from the repo root** (the compare, for example):
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
-& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py freeze
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" run_contest.py compare 1
 ```
 
-- **In Spyder:** in the console, at the repo root, `runfile('run_contest.py', args='freeze')`.
+- **In Spyder:** in the console, at the repo root, `runfile('run_contest.py', args='compare 1')`.
 - **Leave the `STAGE` line at `"validation"`.** Editing it and pressing F5 still runs the stage, but
   it changes `run_contest.py`'s blob: `compare 1` would then report a change, and the rehearsal
   would have to run again.
 - **From now until the test, run nothing that could fetch or refresh the cache,** such as
   `run_session2.py` or other scripts from earlier sessions: run today, they could pull 2026 data.
-  Until the test, the only real-data commands are the freeze, compare, the audit, and a rehearsal
-  if code changes, each with Norman's go-ahead.
+  Until the test, the only real-data commands left are compare, the audit, and a rehearsal if code
+  changes, each with Norman's go-ahead (the freeze is done).
 
 ### Step 1. The rehearsal (rehearsal 1 passed, 9 December 2026)
 
@@ -136,20 +145,8 @@ unchanged after a freeze, so it can be repeated if code changes.
 | `compare 1`, straight after | "nothing has changed" (3 s) |
 
 Clarification 9's table (2025), from the same `attempt_table` and `choose` on a read-only
-connection after the run (the rehearsal prints only the pick). One attempt per family, so each
-family's only attempt is picked:
-
-| Member | CRPS (MW) | Gate |
-|---|---|---|
-| `v1_point` | 1,049.3 | n/a (a point forecast) |
-| `neso_point` | 701.0 | n/a (a point forecast) |
-| `clim` | 1,819.5 | fails, worst miss 28.4 points |
-| `dressed_naive` | 1,663.9 | fails, worst miss 16.7 points |
-| `dressed_v1` | 778.4 | fails, worst miss 14.7 points |
-| `dressed_neso` | 518.6 | fails, worst miss 4.2 points |
-| `qra_v1` | 788.6 | fails, worst miss 15.2 points |
-| `qgbm_v1` | 818.8 | fails, worst miss 25.2 points |
-| `cqr_v1` | 786.4 | fails, worst miss 5.1 points |
+connection after the run (the rehearsal prints only the pick): row for row the table the freeze
+then printed (step 2).
 
 **Rehearse again** (with Norman's go-ahead) if any repo `.py` file, library, Python or cache file
 changes before the test: `compare 1` shows it. Committing `HANDOVER.md` or `CLAUDE.md` changes
@@ -198,6 +195,9 @@ November and December 2024. Each run takes the next number; a stopped one keeps 
   applies: there's nothing in `run_contest.py` to fix, `cqr_v1b` needs a named bug, and clarification
   7 bars a new `qgbm` attempt or a changed warm-up. **Stop, don't freeze**, and bring Norman the
   diagnostics and a drafted clarification.
+- **Since the freeze (9 December 2026),** the second route is closed: `contest.check_validation`
+  refuses every validation attempt once a contest is frozen. A rehearsal that fails from now on:
+  stop, and bring Norman the diagnostics.
 
 **The diagnostics on any mismatch** (printed, and in the `.json`):
 - the first differing date
@@ -214,18 +214,47 @@ That is what `compare_rehearsal` is for (step 3).
 **The stopped-run preview:** if it prompts a change to `check_stopped_run`, vouch for lines by date or
 phase (the 2025 replay), never by line type: the same α line in a stopped test run could be about 2026.
 
-### Step 2. The freeze (next: rehearsal 1 passed; only with Norman's go-ahead)
+### Step 2. The freeze (done: 9 December 2026, 18:40:10 UTC)
 
-- **Run:** `run_contest.py freeze` (see "Running a stage").
-- **What it does (`run_freeze`):**
+- **What it did (`run_freeze`):**
   1. Refuses if already frozen, or if a family has no attempt.
   2. Prints clarification 9's table: 2025 CRPS, gate, worst miss.
   3. Checks clarification 7 (`cqr_v1` is built on the chosen `qgbm` attempt) before freezing anything.
   4. Freezes the nine, and writes `data/results/demand_q1_freeze.csv`.
-- **Expect:** each family has one attempt, so it freezes exactly the nine in section 1's table, and
-  its printed table matches rehearsal 1's (step 1).
-- **After it:** no validation attempt can run, ever.
-- Keep the console output for the writeup.
+- **After it:** no validation attempt can run, ever. Running `freeze` again refuses.
+
+**The freeze's result** (Norman's go-ahead, 9 December 2026; `run_contest.py freeze` from the
+command line, its console output saved to `data/log_contest_freeze_1.txt`):
+
+| What | Result |
+|---|---|
+| `compare 1` before | "nothing has changed" |
+| Clarification 7 | passed: `cqr_v1` is built on `qgbm_v1`, the pick. The freeze prints nothing for a pass; a fail refuses before the table |
+| Frozen at | `2026-12-09T18:40:10+00:00` (the store's `frozen_utc`) |
+| Members | all nine: `v1_point`, `neso_point`, `clim`, `dressed_naive`, `dressed_v1`, `dressed_neso`, `qra_v1`, `qgbm_v1`, `cqr_v1`, each frozen with its validation config |
+| The table | `data/results/demand_q1_freeze.csv`, 644 bytes, SHA-256 `8fffc8f4baf411f137f96558cb6a083d2a86573cf1ccd4a2968dfac9400fb231` |
+| Console record | `data/log_contest_freeze_1.txt`, 1,006 bytes, SHA-256 `d921dbde104362cb0964657c193e81c233a3914f582e73de5a5b9728a5b891c9` |
+| Time | 61 s |
+| `compare 1` after | "nothing has changed" |
+
+Clarification 9's table, as the freeze printed it (2025; the CSV holds full precision). It matches
+the table read after rehearsal 1 row for row, in order; each family had one attempt, so each
+attempt was frozen:
+
+| Member | CRPS (MW) | Gate | Frozen |
+|---|---|---|---|
+| `v1_point` | 1,049.3 | n/a (a point forecast) | yes |
+| `neso_point` | 701.0 | n/a (a point forecast) | yes |
+| `clim` | 1,819.5 | fails, worst miss 28.4 points | yes |
+| `dressed_naive` | 1,663.9 | fails, worst miss 16.7 points | yes |
+| `dressed_v1` | 778.4 | fails, worst miss 14.7 points | yes |
+| `dressed_neso` | 518.6 | fails, worst miss 4.2 points | yes |
+| `qra_v1` | 788.6 | fails, worst miss 15.2 points | yes |
+| `qgbm_v1` | 818.8 | fails, worst miss 25.2 points | yes |
+| `cqr_v1` | 786.4 | fails, worst miss 5.1 points | yes |
+
+Both files sit in gitignored `data/`. The commit of this file, holding their SHA-256s, gives the
+freeze its public timestamp, as `Spec.md`'s commit did for the pre-registration.
 
 ### Step 3. The audit (from 8 January 2027, just before the test)
 
@@ -251,6 +280,11 @@ $env:PYTHONIOENCODING = "utf-8"
 - **Verdicts:**
   - CHECK is acceptable only for data fetched after the freeze timestamp.
   - The two weather files above are expected.
+  - **Expect a possible quote (9 December 2026):** the audit also searches Claude Code session logs
+    for its run-switch pattern (`RUN_ON_YEAR` in `audit_test_period.py`). While reading the audit
+    before the freeze, Claude's working notes in that day's session quoted the pattern a few times,
+    so that log may show CHECK lines. They are quotes, not runs: read the context it prints. How
+    such a line counts is Norman's call.
 
 ### Step 4. The test (once, from 8 January 2027, after the audit)
 
@@ -339,6 +373,7 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `common-support`'s `support_radius` | It counts each point as its own first neighbour: k = 11 gives the 10th other row (clarification 15) |
 | `QuantileRegressor` | Its default is an L1 penalty of 1.0. `qra` uses `alpha=0`, `solver="highs"` |
 | Local timings | A busy machine slows the suite a lot: 407 tests took 22 minutes under load and 16 with nothing else running (9 December 2026). Don't read much into one slow run |
+| A file under `data/` with 2026 in its name | The audit reads a `data/log_*` or `data/results/*` name holding 2026 as GRADED (a run on 2026), and an `indo/` or `ndf/` one as CHECK. Never put the year 2026 in a record's name: the freeze's is `log_contest_freeze_1.txt` |
 
 - **Clock changes (answered by reading code, 9 December 2026):** nothing that selects history or a
   window counts periods. 2026 has two clock changes (29 March, 25 October) and the synthetic world
@@ -391,6 +426,12 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
       difference 0.0 MW
     - the crossing check on `cqr_v1`'s and `qgbm_v1`'s logs (9 December 2026)
     - clarification 9's table (9 December 2026, after rehearsal 1)
+  - Read-only, after the freeze (9 December 2026), each disclosed: its timestamp, members and
+    configs from the store's contest record, and its CSV, hashed and checked against its printed table.
+- **The freeze:** `2026-12-09T18:40:10+00:00`, all nine members, with `compare 1` clean before and
+  after. Its table (`data/results/demand_q1_freeze.csv`, SHA-256 `8fffc8f4…b231`) and console record
+  (`data/log_contest_freeze_1.txt`, SHA-256 `d921dbde…91c9`) are in gitignored `data/`; the
+  `HANDOVER.md` commit holding both hashes in full (section 3, step 2) is the freeze's public timestamp.
 - **The kill rule's test:** an overconfident contestant beat the null by 95 MW with 57% coverage
   at 90%. Only the gate stopped it.
 - **Dressing:** both dressed members landed within 1 MW of a calibrated Gaussian's 0.741 × MAE.
