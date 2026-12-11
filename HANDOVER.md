@@ -274,28 +274,52 @@ $env:PYTHONIOENCODING = "utf-8"
 **Then the audit:**
 
 ```powershell
+New-Item -ItemType Directory -Force "$HOME\gb-audits" | Out-Null
 $env:PYTHONIOENCODING = "utf-8"
-& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" audit_test_period.py > data\audit_2027-01-08.txt
+& "C:\Users\norma\AppData\Local\Programs\Python\Python313\python.exe" audit_test_period.py > "$HOME\gb-audits\audit_2027-01-08.log"
+Get-FileHash "$HOME\gb-audits\audit_2027-01-08.log" -Algorithm SHA256
 ```
 
-- **Where:** `audit_test_period.py` is at the repo root, not in `archive/`.
+- **Where:** `audit_test_period.py` is at the repo root. Its docstring still says it lives in
+  `archive/`: leave that. Don't edit the script before January. It's the instrument, and `compare`
+  would report the change (its record holds the blob of every `.py` file in the repo).
 - **What it does:** read-only. It also reads Norman's local histories.
-- **Who runs it:** Norman, himself, outside Claude Code. He gives Claude only its date, for the
-  writeup.
-- **Until the audit (Norman, 10 December 2026):** Claude refers to the pattern only as "the audit's
-  run-switch pattern" and never writes its literal text in notes, files or reports. Every copy in a
-  session log is one more line for the audit. Claude doesn't open `audit_test_period.py` unless
-  Norman asks: reading it puts the pattern into the session's log.
+- **The run-switch pattern:** the word `YEAR` with no prefix (not `TEST_YEAR` or `DEV_YEAR`), an
+  equals sign, then the test year. Where it must be written, write it as "YEAR = <test year>". The
+  name of the variable holding it is harmless, and so is the script's source, which never spells
+  the pattern out with the year. In Spyder, nobody types it with the year.
+- **Its output lives outside the repo, in `$HOME\gb-audits`.** Inside the repo the audit checks every
+  file's name for 2026, reads the text of `.py`, `.ipynb`, `.md`, `.txt` and `.sql` files for the
+  run-switch pattern, and opens the store read-only. Outside it, it reads only Spyder's console
+  history (`.spyder-py3`), IPython's history (`.ipython`) and Claude Code's session logs
+  (`.claude\projects`). `gb-audits` is not among them, so the audit never reads its own output.
+  This is Claude Code's reading of 9 December 2026, confirmed on 11 December 2026 from the script
+  itself in Norman's review chat.
+- **Earlier outputs:** none inside the repo on 11 December 2026 (a listing of names only), and git
+  tracks none. The audit of 1 December 2026 (CLEAN, in `Spec.md`'s dated declaration) ran before
+  these rules: Norman doesn't remember where it ran or where its output went. If it ran inside
+  Claude Code, that day's session log holds its printed output (see the session-log rule below).
+- **Its SHA-256 is committed before the test runs,** as the freeze's was: the hash from
+  `Get-FileHash` goes into this file, in a commit pushed before step 4.
+- **Who runs it:** Norman runs the audit himself, outside Claude Code, and gives Claude Code its date,
+  its verdict, and each false positive's date and context in his own words, never the output's text.
+- **Never run the audit inside Claude Code.** Its "[ok]" lines print the pattern's exact text, which
+  would then sit in that session's log.
+- **Until the audit (Norman, 10 December 2026; corrected 11 December 2026):** Claude refers to the
+  pattern only as "the audit's run-switch pattern", or "YEAR = <test year>" if it must, and never
+  writes its literal text in notes, files or reports. Every copy in a session log is one more line
+  for the audit. Claude doesn't search for its text in any form either: a search puts the text into
+  the session log, and January's audit is the check. Reading `audit_test_period.py` is fine.
 - **Verdicts:**
   - CHECK is acceptable only for data fetched after the freeze timestamp.
   - The two weather files above are expected.
   - **Expect a possible quote (9 December 2026):** the audit also searches Claude Code session logs
     for its run-switch pattern. While reading the audit before the freeze, Claude's working notes in
     that day's session quoted the pattern a few times, so that log may show CHECK lines.
-  - **Session-log matches (decided 10 December 2026, before any audit since the freeze):** a CHECK
-    line counts as a false positive only if the matched text is a quotation of the audit's
-    run-switch pattern (in working notes, a file read or a pasted message) and no command or code
-    ran with it. Each such line is listed in the writeup with its date and context. Any other CHECK
+  - **Session-log matches (decided 10 December 2026 and clarified 11 December 2026, each before any
+    audit since the freeze):** a CHECK line counts as a false positive only if the matched text is a
+    quotation of the audit's run-switch pattern (in working notes, a file read, a pasted message or
+    the audit's own printed output, recognisable by its wording) and no command or code ran with it. Each such line is listed in the writeup with its date and context. Any other CHECK
     line is investigated before the test. No session log is deleted or edited to change the audit's
     output.
 
@@ -386,6 +410,7 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
 | `common-support`'s `support_radius` | It counts each point as its own first neighbour: k = 11 gives the 10th other row (clarification 15) |
 | `QuantileRegressor` | Its default is an L1 penalty of 1.0. `qra` uses `alpha=0`, `solver="highs"` |
 | Local timings | A busy machine slows the suite a lot: 407 tests took 22 minutes under load and 16 with nothing else running (9 December 2026). Don't read much into one slow run |
+| The audit's own output | Its "[ok]" lines print the run-switch pattern's text, so the audit must never be able to read its own output. Save it outside the repo, in `$HOME\gb-audits` (section 3, step 3), never inside it, and never run the audit inside Claude Code, whose session logs it reads |
 | A file under `data/` with 2026 in its name | The audit reads a `data/log_*` or `data/results/*` name holding 2026 as GRADED (a run on 2026), and an `indo/` or `ndf/` one as CHECK. Never put the year 2026 in a record's name: the freeze's is `log_contest_freeze_1.txt` |
 
 - **Clock changes (answered by reading code, 9 December 2026):** nothing that selects history or a
@@ -446,7 +471,9 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
   (`data/log_contest_freeze_1.txt`, SHA-256 `d921dbde…91c9`) are in gitignored `data/`; the
   `HANDOVER.md` commit holding both hashes in full (section 3, step 2) is the freeze's public timestamp.
 - **The audit:** its date (Norman runs it outside Claude Code), its verdict, and each session-log
-  false positive with its date and context (section 3, step 3).
+  false positive with its date and context, in Norman's words (section 3, step 3). Its output's
+  SHA-256, committed before the test. Audit outputs live outside the repo, in `$HOME\gb-audits`;
+  none was inside the repo on 11 December 2026.
 - **The kill rule's test:** an overconfident contestant beat the null by 95 MW with 57% coverage
   at 90%. Only the gate stopped it.
 - **Dressing:** both dressed members landed within 1 MW of a calibrated Gaussian's 0.741 × MAE.
