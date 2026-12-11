@@ -11,8 +11,9 @@ done, what's next (with exact commands), and what has already bitten us.
    it affects runs (see section 9 of `Spec.md` for the format).
 2. **2026 is quarantined until the test run.** Don't fetch, load, plot or score any 2026 demand,
    NESO forecast or weather, and don't run anything with 2026 as its year. The test run
-   (`STAGE = "test"`, from 8 January 2027) is the first thing allowed to read 2026. The only 2026
-   files on disk are the two January weather files that 2025's last half-hours interpolate into.
+   (the `test` stage, `run_contest.py test`, from 8 January 2027) is the first thing allowed to
+   read 2026. The only 2026 files on disk are the two January weather files that 2025's last
+   half-hours interpolate into.
 3. **Don't edit locked files.** Validated members' configs lock the git blob of every repo module
    they import, and `run_contest.py` refuses to run if any changes: `backtest.py`, `elexon.py`,
    `weather.py`, `loaders.py`, `gbm.py`, `gbtime.py`, `pit.py`, `naive.py`, `ladder.py`, `qra.py`,

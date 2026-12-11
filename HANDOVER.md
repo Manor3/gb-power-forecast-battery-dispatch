@@ -217,10 +217,14 @@ phase (the 2025 replay), never by line type: the same α line in a stopped test 
 ### Step 2. The freeze (done: 9 December 2026, 18:40:10 UTC)
 
 - **What it did (`run_freeze`):**
-  1. Refuses if already frozen, or if a family has no attempt.
-  2. Prints clarification 9's table: 2025 CRPS, gate, worst miss.
-  3. Checks clarification 7 (`cqr_v1` is built on the chosen `qgbm` attempt) before freezing anything.
-  4. Freezes the nine, and writes `data/results/demand_q1_freeze.csv`.
+  1. Checks the registration and drift (`ensure_registered`, `refuse_drift`).
+  2. Refuses if already frozen, or if a family has no attempt.
+  3. Builds clarification 9's table and picks (`attempt_table`, `choose`): 2025 CRPS, gate, worst miss.
+  4. Checks clarification 7 (`cqr_v1` is built on the chosen `qgbm` attempt). A failure refuses
+     here, before anything is printed or frozen.
+  5. Prints the table.
+  6. Freezes the nine (`contest.freeze`).
+  7. Writes `data/results/demand_q1_freeze.csv`, then prints the members it froze.
 - **After it:** no validation attempt can run, ever. Running `freeze` again refuses.
 
 **The freeze's result** (Norman's go-ahead, 9 December 2026; `run_contest.py freeze` from the
@@ -275,16 +279,25 @@ $env:PYTHONIOENCODING = "utf-8"
 ```
 
 - **Where:** `audit_test_period.py` is at the repo root, not in `archive/`.
-- **What it does:** read-only. It also reads Norman's local histories, so Norman runs it or
-  approves it.
+- **What it does:** read-only. It also reads Norman's local histories.
+- **Who runs it:** Norman, himself, outside Claude Code. He gives Claude only its date, for the
+  writeup.
+- **Until the audit (Norman, 10 December 2026):** Claude refers to the pattern only as "the audit's
+  run-switch pattern" and never writes its literal text in notes, files or reports. Every copy in a
+  session log is one more line for the audit. Claude doesn't open `audit_test_period.py` unless
+  Norman asks: reading it puts the pattern into the session's log.
 - **Verdicts:**
   - CHECK is acceptable only for data fetched after the freeze timestamp.
   - The two weather files above are expected.
   - **Expect a possible quote (9 December 2026):** the audit also searches Claude Code session logs
-    for its run-switch pattern (`RUN_ON_YEAR` in `audit_test_period.py`). While reading the audit
-    before the freeze, Claude's working notes in that day's session quoted the pattern a few times,
-    so that log may show CHECK lines. They are quotes, not runs: read the context it prints. How
-    such a line counts is Norman's call.
+    for its run-switch pattern. While reading the audit before the freeze, Claude's working notes in
+    that day's session quoted the pattern a few times, so that log may show CHECK lines.
+  - **Session-log matches (decided 10 December 2026, before any audit since the freeze):** a CHECK
+    line counts as a false positive only if the matched text is a quotation of the audit's
+    run-switch pattern (in working notes, a file read or a pasted message) and no command or code
+    ran with it. Each such line is listed in the writeup with its date and context. Any other CHECK
+    line is investigated before the test. No session log is deleted or edited to change the audit's
+    output.
 
 ### Step 4. The test (once, from 8 January 2027, after the audit)
 
@@ -432,6 +445,8 @@ Later, only if wanted: a Session 4 daily live runner, and price as its own spec.
   after. Its table (`data/results/demand_q1_freeze.csv`, SHA-256 `8fffc8f4…b231`) and console record
   (`data/log_contest_freeze_1.txt`, SHA-256 `d921dbde…91c9`) are in gitignored `data/`; the
   `HANDOVER.md` commit holding both hashes in full (section 3, step 2) is the freeze's public timestamp.
+- **The audit:** its date (Norman runs it outside Claude Code), its verdict, and each session-log
+  false positive with its date and context (section 3, step 3).
 - **The kill rule's test:** an overconfident contestant beat the null by 95 MW with 57% coverage
   at 90%. Only the gate stopped it.
 - **Dressing:** both dressed members landed within 1 MW of a calibrated Gaussian's 0.741 × MAE.
